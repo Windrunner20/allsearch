@@ -11,17 +11,17 @@
 - **防止 Agent 无效循环**：每次返回都带会话计数；相同调用直接复用已有结果，连续多次没有新证据会给出明确提示。
 - **可远程部署**：Bearer 认证、按用户隔离结果、限流、请求体上限；没有认证时拒绝在非回环地址提供服务。
 
-当前版本 `0.3.0`（从 0.2 升级见 [CHANGELOG](CHANGELOG.md)）。MIT 许可。MCP Python SDK 固定在 `1.26.0`。
+当前版本 `0.3.1`（从 0.2 升级见 [CHANGELOG](CHANGELOG.md)）。MIT 许可。MCP Python SDK 固定在 `1.26.0`。
 
 ## 安装
 
 需要 Python 3.11+。
 
 ```bash
-# 作为命令行工具安装（推荐；@v0.3.0 为正式版本）
-uv tool install git+https://github.com/Windrunner20/allsearch@v0.3.0
+# 作为命令行工具安装（推荐；@v0.3.1 为正式版本）
+uv tool install git+https://github.com/Windrunner20/allsearch@v0.3.1
 # 或
-pipx install git+https://github.com/Windrunner20/allsearch@v0.3.0
+pipx install git+https://github.com/Windrunner20/allsearch@v0.3.1
 
 # 或从源码
 git clone https://github.com/Windrunner20/allsearch.git && cd allsearch

@@ -55,11 +55,73 @@ _RECENCY_WORDS = [
     (re.compile(r"本月|这个月|\bthis month\b|\bpast month\b", re.I), 744),
 ]
 
+_PAREN_CLAUSE = re.compile(r"（[^（）]*）|\([^()]*\)")
+
 _COMPARE_SPLIT = [
-    re.compile(r"(?:对比|比较)\s*(?P<a>.+?)\s*(?:和|与|跟|及|以及|vs\.?|VS)\s*(?P<b>.+)$"),
+    # Postfix Chinese comparison: "<A> 和 <B> [的<property>] 对比 [哪个好/讨论]".
+    re.compile(
+        r"(?P<a>[^，,。;；:：]+?)\s*(?:以及|和|与|跟|vs\.?|VS)\s*(?P<b>[^，,。;；:：]+?)\s*"
+        r"(?:的\s*[\u3400-\u9fffA-Za-z0-9]{0,10}?)?(?:对比|比较)(?:一下)?(?!\s*的)"
+        r"(?:讨论|分析|评测|哪个好.*|选哪个.*)?$"
+    ),
+    # Infix Chinese comparison: "<A> 对比/比较/相比 <B>". The negative
+    # lookahead keeps "体验对比的核心观点" from being read as a comparison.
+    re.compile(r"(?P<a>[^，,。;；:：]+?)\s*(?:对比|比较|相比)(?:一下)?(?!\s*的)\s*(?P<b>.+)$"),
+    # Prefix Chinese comparison: "对比/比较 [一下] <A> 和/与 <B>".
+    re.compile(r"(?:对比|比较)(?:一下)?(?!\s*的)\s*(?P<a>.+?)\s*(?:以及|和|与|跟|及|vs\.?|VS)\s*(?P<b>.+)$"),
     re.compile(r"\bcompare\s+(?P<a>.+?)\s+(?:with|and|to|against|vs\.?)\s+(?P<b>.+)$", re.I),
     re.compile(r"^(?P<a>.+?)\s+(?:vs\.?|versus)\s+(?P<b>.+)$", re.I),
 ]
+
+# Leading request/context prefixes stripped from the left side of a comparison.
+_LEAD_CONTEXT_RES = (
+    re.compile(
+        r"^(?:请问|问一下|想问|想知道|怎么评价|如何评价|怎样评价|评价一下|求对比|求比较|请对比|请比较|查找|帮我|请|求|关于)\s*"
+    ),
+    re.compile(r"^.*?(?:环境下|情况下|背景下|场景下|平台上|条件下|前提下)(?:的)?\s*"),
+    re.compile(r"^.*?在[^，,。;；]{1,30}?下(?:的)?\s*"),
+    re.compile(r"^.*?上关于\s*"),
+    re.compile(r"^.*?上\s+"),
+)
+
+_ASPECT_WORDS = (
+    "已知坑点|已知的坑|优缺点|优劣|区别|差异|差距|性能|内存回收|内存占用|体验|核心观点|"
+    "具体帖子|帖子链接|坑点|坑|兼容性|讨论|评测"
+)
+
+# Location clauses are always safe to trim from the right side.
+_TAIL_LOCATION_RES = (
+    re.compile(r"\s*在[^，,。;；]{1,80}?上(?:的)?.*$"),
+    re.compile(r"\s*在[^，,。;；]{1,80}?(?:方面|下|中)(?:的)?.*$"),
+)
+
+# Comparison meta suffixes are always trimmed from the right side, regardless of
+# whether the left side is possessive ("...的区别", "...的优缺点", "哪个好").
+_TAIL_META_RES = (
+    re.compile(
+        r"(?:\s*的)?(?:优缺点|优劣|区别|差异|差距|异同|对比|比较|评测|已知坑点|坑点)(?:讨论|分析)?.*$"
+    ),
+    re.compile(r"\s*(?:哪个好|选哪个).*$"),
+)
+
+# Trailing dimension/aspect clauses stripped from the right side of a comparison,
+# only when the left side is not itself a possessive "X 的 Y" phrase.
+_TAIL_ASPECT_RES = (
+    # Platform-qualified aspect clause: "Docker Desktop Mac 内存回收".
+    re.compile(
+        r"\s+(?:Mac|macOS|Windows|Linux|iOS|Android)\s+(?:的)?(?:" + _ASPECT_WORDS + r").*$",
+        re.I,
+    ),
+    # A dimension clause at a clean boundary: "Docker Desktop 内存占用和坑的讨论",
+    # "Vue 的评测", "Vue的评测".
+    re.compile(r"(?:\s+的|\s+|(?<=[A-Za-z0-9])的)(?:" + _ASPECT_WORDS + r").*$"),
+)
+
+# Pure meta words that are never a comparison entity on their own.
+_META_SIDE_WORDS = frozenset(
+    """核心观点 具体帖子 帖子链接 优缺点 优劣 区别 差异 差距 性能 内存占用 体验 坑 坑点 已知坑点
+    讨论 链接 内容 观点 对比 比较 帖子 网页 页面 方面 维度""".split()
+)
 
 _EN_STOP = set(
     """a an the of in on at to for from by with about into over and or but is are was were be been
@@ -170,18 +232,77 @@ def _site_domains(site: Site, query: str) -> tuple[str, ...]:
     return site.domains
 
 
-def _clean_side(text: str) -> str:
+def _strip_leading_context(text: str) -> str:
     text = re.sub(r"[，,。;；:：].*$", "", text)
-    text = re.sub(r"(?:的)?(?:帖子|讨论|文档|页面|章节|手感)+$", "", text.strip())
-    return keywords(text, drop_sites=True)
+    previous = None
+    while text and previous != text:
+        previous = text
+        for pattern in _LEAD_CONTEXT_RES:
+            text = pattern.sub("", text, count=1)
+        text = text.strip()
+    return text
+
+
+def _clean_side(
+    text: str,
+    *,
+    leading: bool = False,
+    trailing: bool = False,
+    strip_possessive_tail: bool = True,
+) -> str:
+    text = re.sub(r"[，,。;；:：].*$", "", text)
+    if leading:
+        text = _strip_leading_context(text)
+        if strip_possessive_tail:
+            for pattern in _TAIL_META_RES:
+                text = pattern.sub("", text, count=1)
+    if trailing:
+        for pattern in _TAIL_LOCATION_RES:
+            text = pattern.sub("", text, count=1)
+        if strip_possessive_tail or text.count("的") >= 2:
+            for pattern in _TAIL_META_RES:
+                text = pattern.sub("", text, count=1)
+        if strip_possessive_tail:
+            for pattern in _TAIL_ASPECT_RES:
+                text = pattern.sub("", text, count=1)
+            # Strip remaining "<entity> 的 <CJK clause>" at the 的 boundary before
+            # keyword normalization (e.g. "Vue 的官方教程", "Claude Code 的使用体验").
+            # A CJK lookahead keeps English tails alive ("Vue 官方的 reactivity fundamentals").
+            text = re.sub(
+                r"\s*的\s*(?=[\u3400-\u9fff])[\u3400-\u9fffA-Za-z0-9/、和与及\s]+$", "", text
+            )
+    text = re.sub(r"(?:的)?(?:帖子|讨论|文档|页面|章节|手感|链接)+$", "", text.strip())
+    return keywords(text, drop_sites=True).strip()
+
+
+def _valid_side(side: str) -> bool:
+    if len(side) < 2 or len(side) > 30:
+        return False
+    tokens = side.split()
+    if len(tokens) > 4:
+        return False
+    if all(token in _META_SIDE_WORDS for token in tokens):
+        return False
+    return True
 
 
 def _entities(query: str) -> list[str]:
+    # Parenthetical asides often contain comparison words or long instructions.
+    cleaned = _PAREN_CLAUSE.sub(" ", query)
     for pattern in _COMPARE_SPLIT:
-        match = pattern.search(query)
-        if match:
-            sides = [_clean_side(match.group("a")), _clean_side(match.group("b"))]
-            if all(len(side) >= 2 for side in sides):
+        for match in pattern.finditer(cleaned):
+            side_a = _clean_side(match.group("a"), leading=True, trailing=False)
+            a_has_possessive = bool(re.search(r"\S\s*的\s*\S", side_a))
+            sides = [
+                side_a,
+                _clean_side(
+                    match.group("b"),
+                    leading=False,
+                    trailing=True,
+                    strip_possessive_tail=not a_has_possessive,
+                ),
+            ]
+            if all(_valid_side(side) for side in sides):
                 return sides
     return []
 

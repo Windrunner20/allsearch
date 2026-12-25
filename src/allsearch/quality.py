@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from allsearch.config import AllSearchConfig
@@ -99,10 +100,43 @@ def content_quality_issue(content: str) -> str | None:
 
 
 _ACCESS_MARKERS = (
-    ("captcha", ("captcha", "are you a robot", "cf-browser-verification", "verify you are human", "安全验证", "人机验证", "滑动验证")),
-    ("login_required", ("sign in to continue", "log in to continue", "login required", "please log in", "请登录", "登录后查看", "登录后才能", "扫码登录")),
+    (
+        "captcha",
+        (
+            "captcha",
+            "are you a robot",
+            "cf-browser-verification",
+            "verify you are human",
+            "安全验证",
+            "人机验证",
+            "滑动验证",
+            "安全限制",
+            "访问受限",
+            "访问受限，请稍后再试",
+        ),
+    ),
+    (
+        "login_required",
+        (
+            "sign in to continue",
+            "log in to continue",
+            "login required",
+            "please log in",
+            "请登录",
+            "登录后查看",
+            "登录后才能",
+            "扫码登录",
+            "当前笔记暂时无法浏览",
+            "暂时无法浏览",
+            "笔记不可见",
+            "请打开小红书",
+        ),
+    ),
     ("paywall", ("subscribe to continue", "subscription required", "to continue reading", "already a subscriber", "订阅后阅读")),
 )
+
+# Xiaohongshu restriction shells often surface an error code in JSON/text.
+_ACCESS_CODE_MARKERS = ("300031", "300011")
 
 
 def access_issue(content: str) -> str | None:
@@ -118,6 +152,9 @@ def access_issue(content: str) -> str | None:
     for code, markers in _ACCESS_MARKERS:
         if any(marker in head for marker in markers):
             return code
+    for error_code in _ACCESS_CODE_MARKERS:
+        if re.search(rf"(?<!\d){error_code}(?!\d)", head):
+            return "captcha"
     return None
 
 

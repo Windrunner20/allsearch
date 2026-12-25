@@ -1,7 +1,14 @@
 from __future__ import annotations
 
+import pytest
+
 from allsearch.models import ProviderResultItem, ProviderSearchResult, ResultItem
-from allsearch.quality import content_quality_issue, evaluate_primary_sufficiency, select_urls_for_scrape
+from allsearch.quality import (
+    access_issue,
+    content_quality_issue,
+    evaluate_primary_sufficiency,
+    select_urls_for_scrape,
+)
 
 
 def test_insufficient_without_citations(base_config):
@@ -127,3 +134,30 @@ def test_urls_only_in_answer_text_are_not_evidence(base_config):
     result = evaluate_primary_sufficiency(primary, base_config, depth="balanced")
     assert result.sufficient is False
     assert result.citation_count == 0
+
+
+@pytest.mark.parametrize(
+    "shell,expected",
+    [
+        ('{"error_code":300031,"msg":"当前笔记暂时无法浏览"}', {"login_required", "captcha"}),
+        ("error_code=300011 请打开小红书客户端", {"login_required", "captcha"}),
+        ("当前笔记暂时无法浏览，请稍后再试", "login_required"),
+        ("笔记不可见", "login_required"),
+        ("请打开小红书客户端查看完整内容", "login_required"),
+        ("安全验证：请完成滑动验证", "captcha"),
+        ("安全限制：访问受限，请稍后再试", "captcha"),
+    ],
+)
+def test_access_issue_detects_xhs_and_cn_restriction_shells(shell, expected):
+    result = access_issue(shell)
+    if isinstance(expected, set):
+        assert result in expected
+    else:
+        assert result == expected
+
+
+def test_access_issue_ignores_normal_articles_with_topic_words():
+    normal = "正常的小红书笔记讨论 OrbStack 与 Docker 的内存占用。" * 20
+    assert access_issue(normal) is None
+    long_article = "这是一篇很长的正常文章。" * 600 + " 安全限制 300031"
+    assert access_issue(long_article) is None

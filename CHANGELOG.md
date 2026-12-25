@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-25)
 
 ### Fixed
 
@@ -13,6 +13,17 @@
 - Result and citation titles no longer show `web:3` markers or a bare URL;
   they use the answer's link text, then the hostname. Snippets taken from the
   answer lose their list number.
+- Comparison entity extraction in `intent.py` now handles Chinese infix
+  (`A 对比 B`) and postfix (`A 和 B 对比`) word orders, strips parenthetical
+  instructions and trailing dimension/meta clauses symmetrically, and avoids
+  false-positive entity splits on noun phrases such as `体验对比的核心观点`.
+- `health(probe=True)` performs a lightweight zero-credit `GET /models` check
+  for `xai` instead of returning a configuration-only stub, surfacing relay
+  authentication/HTTP failures and unserved model IDs as `degraded`.
+- `access_issue()` in `quality.py` detects Xiaohongshu and Chinese anti-bot /
+  login restriction shells (`300031`, `300011`, `当前笔记暂时无法浏览`, etc.)
+  so restricted pages are reported as `partial` with structured error codes
+  rather than `status: "ok"`.
 
 ## 0.3.0 (2026-10-16)
 

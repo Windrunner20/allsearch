@@ -61,8 +61,85 @@ def test_intent_requirements():
     compare = analyze("对比 React 官方的 managing state 和 Vue 官方的 reactivity fundamentals")
     assert compare.entities == ["React managing state", "Vue reactivity fundamentals"]
 
+    infix = analyze(
+        "Mac 开发环境下 OrbStack 对比 Docker Desktop 在内存回收、文件 IO 性能以及网络/VPN 兼容性上的优缺点与已知坑点"
+    )
+    assert infix.entities == ["OrbStack", "Docker Desktop"]
+
+    mid = analyze("OrbStack 对比 Docker Desktop 内存占用和坑的讨论")
+    assert mid.entities == ["OrbStack", "Docker Desktop"]
+
+    not_compare = analyze(
+        "知乎和小红书上近期关于 Cursor、Claude Code 与 Codex CLI 实际重度使用体验对比的核心观点与具体帖子链接"
+        "（若存在登录墙无法读取正文请诚实说明已核实与未核实部分）"
+    )
+    assert not_compare.entities == []
+
     wiki = analyze("English Wikipedia HTTP article: the default TCP port")
     assert wiki.sites[0].domains == ("en.wikipedia.org",)
+
+
+def test_comparison_entity_edge_cases():
+    # important-1: trailing "的<aspect>" / platform aspect clauses on the right side.
+    assert analyze("Mac 上 OrbStack 对比 Docker Desktop 的内存回收").entities == ["OrbStack", "Docker Desktop"]
+    assert analyze("OrbStack vs Docker Desktop Mac 内存回收").entities == ["OrbStack", "Docker Desktop"]
+
+    # important-2: "<entity> 的 <attribute/genre>" must not stay attached.
+    assert analyze("查找 iPad 对比 MacBook 的评测").entities == ["iPad", "MacBook"]
+    assert analyze("React 对比 Vue 的教程").entities == ["React", "Vue"]
+
+    # important-3: "的使用体验" is stripped at the 的 boundary, not mid-phrase.
+    assert analyze("比较一下 Cursor 和 Claude Code 的使用体验").entities == ["Cursor", "Claude Code"]
+
+    # nit-1: optional "一下" after 对比/比较 belongs to the comparison verb.
+    assert analyze("对比一下 React 和 Vue 的优缺点").entities == ["React", "Vue"]
+    assert analyze("请对比一下 React 和 Vue").entities == ["React", "Vue"]
+
+
+def test_comparison_possessive_symmetry():
+    assert analyze("对比 React 的状态管理和 Vue 的响应式原理").entities == [
+        "React 的状态管理",
+        "Vue 的响应式原理",
+    ]
+    assert analyze("对比小红书的推荐算法和抖音的推荐算法").entities == [
+        "小红书的推荐算法",
+        "抖音的推荐算法",
+    ]
+    assert analyze("对比 iPhone 的拍照和 Pixel 的拍照").entities == [
+        "iPhone 的拍照",
+        "Pixel 的拍照",
+    ]
+    assert analyze("对比 React 的教程 和 Vue 的教程").entities == ["React 的教程", "Vue 的教程"]
+    # Single-side possessive still strips cleanly ("官方" is dropped by keywords).
+    assert analyze("对比 React 和 Vue 的官方教程").entities == ["React", "Vue"]
+    # Meta suffixes are stripped symmetrically from both sides.
+    assert analyze("对比 React 的优缺点和 Vue 的优缺点").entities == ["React", "Vue"]
+    assert analyze("对比 React 的区别和 Vue 的区别").entities == ["React", "Vue"]
+    assert analyze("对比 React 的状态管理和 Vue 的响应式原理的区别").entities == [
+        "React 的状态管理",
+        "Vue 的响应式原理",
+    ]
+
+
+def test_meta_words_never_become_entities():
+    assert "方面" not in analyze("在性能对比方面，React 和 Vue 的区别").entities
+    assert "维度" not in analyze("在性能对比维度，React 和 Vue 的区别").entities
+
+
+def test_comparison_postfix_and_meta_suffixes():
+    assert analyze("对比一下 Mac 开发环境下的 OrbStack 和 Docker Desktop 的优缺点").entities == [
+        "OrbStack",
+        "Docker Desktop",
+    ]
+    assert analyze(
+        "对比 React 官方的 managing state 和 Vue 官方的 reactivity fundamentals 的区别"
+    ).entities == ["React managing state", "Vue reactivity fundamentals"]
+    assert analyze("React 和 Vue 对比哪个好").entities == ["React", "Vue"]
+    assert analyze("知乎上关于 React 和 Vue 的性能对比讨论").entities == ["React", "Vue"]
+    assert analyze(
+        "知乎和小红书上近期关于 Cursor、Claude Code 与 Codex CLI 实际重度使用体验对比的核心观点与具体帖子链接"
+        "（若存在登录墙无法读取正文请诚实说明已核实与未核实部分）"
+    ).entities == []
 
 
 def test_include_domains_overrides_site_detection():

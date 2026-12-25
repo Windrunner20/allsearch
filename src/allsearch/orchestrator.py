@@ -1555,9 +1555,37 @@ class Orchestrator:
             async def probe_xai() -> dict[str, Any]:
                 if not self.config.xai.configured():
                     return {"ok": False, "reason": "not_configured"}
-                # Minimal dry check: configuration only for offline safety unless real call desired.
-                # Active probe would spend credits; keep lightweight metadata probe.
-                return {"ok": True, "reason": "configured"}
+                # Zero-credit metadata probe: GET /models verifies relay auth and
+                # model visibility without spending search credits.
+                url = f"{self.config.xai.base_url.rstrip('/')}/models"
+                started_probe = time.perf_counter()
+                try:
+                    payload = await self.transport.request_json(
+                        "GET",
+                        url,
+                        headers={"Authorization": f"Bearer {self.config.xai.api_key}"},
+                        deadline_seconds=min(10.0, self.config.reliability.timeout_seconds),
+                        provider="xai",
+                    )
+                except Exception as exc:
+                    pub = to_public_error(exc, provider="xai")
+                    self.health_registry.record_failure("xai", pub.code, retryable=pub.retryable)
+                    warnings.append(f"xai_probe_failed:{pub.code}")
+                    return {"ok": False, "reason": pub.code}
+                latency_ms = (time.perf_counter() - started_probe) * 1000.0
+                data = payload.get("data") if isinstance(payload, dict) else None
+                if isinstance(data, list) and data:
+                    model_ids = [
+                        item.get("id")
+                        for item in data
+                        if isinstance(item, dict) and isinstance(item.get("id"), str)
+                    ]
+                    if model_ids and self.config.xai.model not in model_ids:
+                        self.health_registry.record_failure("xai", "model_not_listed", retryable=False)
+                        warnings.append("model_not_listed")
+                        return {"ok": False, "reason": "model_not_listed"}
+                self.health_registry.record_success("xai", latency_ms)
+                return {"ok": True, "reason": "models_ok"}
 
             for name, fn in (
                 ("xai", probe_xai),
