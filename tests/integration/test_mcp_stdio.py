@@ -7,7 +7,7 @@ from allsearch.server import build_mcp
 
 @pytest.mark.asyncio
 async def test_tool_handlers_with_fakes(base_config, monkeypatch):
-    from tests.conftest import FakeFirecrawl, FakeTavily, FakeXAI, make_orchestrator
+    from tests.conftest import make_orchestrator
 
     orch = make_orchestrator(base_config)
     # Direct orchestrator path (MCP handlers are thin wrappers)
@@ -34,10 +34,19 @@ async def test_tool_handlers_with_fakes(base_config, monkeypatch):
 def test_mcp_tool_list_stable(full_config):
     orch, mcp = build_mcp(full_config)
     tm = getattr(mcp, "_tool_manager", None)
-    tools = tm.list_tools() if tm and hasattr(tm, "list_tools") else list(getattr(tm, "_tools", {}).values())
-    names = sorted(getattr(t, "name", None) or k for k, t in (
-        tools if isinstance(tools, dict) else {t.name: t for t in tools}
-    ).items()) if False else None
+    tools = (
+        tm.list_tools()
+        if tm and hasattr(tm, "list_tools")
+        else list(getattr(tm, "_tools", {}).values())
+    )
+    names = (
+        sorted(
+            getattr(t, "name", None) or k
+            for k, t in (tools if isinstance(tools, dict) else {t.name: t for t in tools}).items()
+        )
+        if False
+        else None
+    )
     # simpler extraction
     if hasattr(tm, "list_tools"):
         names = sorted(t.name for t in tm.list_tools())

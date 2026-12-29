@@ -20,9 +20,7 @@ def test_classify_chinese_signals_without_ascii_boundaries(base_config):
     compared = classify_query(
         SearchRequest(query="React 和 Vue 的对比"), base_config.anysearch.verticals
     )
-    adverb = classify_query(
-        SearchRequest(query="这个方案比较好"), base_config.anysearch.verticals
-    )
+    adverb = classify_query(SearchRequest(query="这个方案比较好"), base_config.anysearch.verticals)
     assert news.recency is True
     assert docs.docs is True
     assert compared.comparison is True
@@ -72,41 +70,56 @@ def test_tavily_required_matrix():
     from allsearch.routing import QuerySignals
 
     signals = QuerySignals(recency=False)
-    assert tavily_required_after_primary(
-        depth="balanced",
-        primary_ok=True,
-        primary_sufficient=True,
-        signals=signals,
-        tavily_planned=True,
-    ) is False
-    assert tavily_required_after_primary(
-        depth="balanced",
-        primary_ok=True,
-        primary_sufficient=False,
-        signals=signals,
-        tavily_planned=True,
-    ) is True
-    assert tavily_required_after_primary(
-        depth="verify",
-        primary_ok=True,
-        primary_sufficient=True,
-        signals=signals,
-        tavily_planned=True,
-    ) is True  # verify always cross-checks with Tavily
-    assert tavily_required_after_primary(
-        depth="deep",
-        primary_ok=True,
-        primary_sufficient=True,
-        signals=signals,
-        tavily_planned=True,
-    ) is True  # deep always gathers supplemental web evidence
-    assert tavily_required_after_primary(
-        depth="verify",
-        primary_ok=False,
-        primary_sufficient=False,
-        signals=signals,
-        tavily_planned=True,
-    ) is True  # group-1 supplement path: run when primary failed
+    assert (
+        tavily_required_after_primary(
+            depth="balanced",
+            primary_ok=True,
+            primary_sufficient=True,
+            signals=signals,
+            tavily_planned=True,
+        )
+        is False
+    )
+    assert (
+        tavily_required_after_primary(
+            depth="balanced",
+            primary_ok=True,
+            primary_sufficient=False,
+            signals=signals,
+            tavily_planned=True,
+        )
+        is True
+    )
+    assert (
+        tavily_required_after_primary(
+            depth="verify",
+            primary_ok=True,
+            primary_sufficient=True,
+            signals=signals,
+            tavily_planned=True,
+        )
+        is True
+    )  # verify always cross-checks with Tavily
+    assert (
+        tavily_required_after_primary(
+            depth="deep",
+            primary_ok=True,
+            primary_sufficient=True,
+            signals=signals,
+            tavily_planned=True,
+        )
+        is True
+    )  # deep always gathers supplemental web evidence
+    assert (
+        tavily_required_after_primary(
+            depth="verify",
+            primary_ok=False,
+            primary_sufficient=False,
+            signals=signals,
+            tavily_planned=True,
+        )
+        is True
+    )  # group-1 supplement path: run when primary failed
 
 
 def test_anysearch_on_explicit_vertical(base_config):

@@ -37,7 +37,9 @@ ORIGINAL_RE = re.compile(r"原文|原始|全文|出处|\b(?:original|full text|v
 ALL_SITES_RE = re.compile(r"分别|各找|各一|都要|同时|两边|\b(?:both|each|respectively)\b", re.I)
 ANY_SITE_RE = re.compile(r"或者|或|\bor\b", re.I)
 WANT_EN_RE = re.compile(r"英文|英语|\bin English\b|English[- ]language", re.I)
-WANT_ZH_RE = re.compile(r"中文(?:资料|帖子|文章|原文|内容|页面|网站)|\bin Chinese\b|Chinese[- ]language", re.I)
+WANT_ZH_RE = re.compile(
+    r"中文(?:资料|帖子|文章|原文|内容|页面|网站)|\bin Chinese\b|Chinese[- ]language", re.I
+)
 ASKED_IN_ZH_RE = re.compile(r"用中文找|用中文搜")
 
 _RECENCY = [
@@ -68,7 +70,9 @@ _COMPARE_SPLIT = [
     # lookahead keeps "体验对比的核心观点" from being read as a comparison.
     re.compile(r"(?P<a>[^，,。;；:：]+?)\s*(?:对比|比较|相比)(?:一下)?(?!\s*的)\s*(?P<b>.+)$"),
     # Prefix Chinese comparison: "对比/比较 [一下] <A> 和/与 <B>".
-    re.compile(r"(?:对比|比较)(?:一下)?(?!\s*的)\s*(?P<a>.+?)\s*(?:以及|和|与|跟|及|vs\.?|VS)\s*(?P<b>.+)$"),
+    re.compile(
+        r"(?:对比|比较)(?:一下)?(?!\s*的)\s*(?P<a>.+?)\s*(?:以及|和|与|跟|及|vs\.?|VS)\s*(?P<b>.+)$"
+    ),
     re.compile(r"\bcompare\s+(?P<a>.+?)\s+(?:with|and|to|against|vs\.?)\s+(?P<b>.+)$", re.I),
     re.compile(r"^(?P<a>.+?)\s+(?:vs\.?|versus)\s+(?P<b>.+)$", re.I),
 ]
@@ -125,9 +129,12 @@ _META_SIDE_WORDS = frozenset(
 
 _EN_STOP = set(
     """a an the of in on at to for from by with about into over and or but is are was were be been
-    this that these those which who whom what where when how why find search show give list read quote
-    get open locate page pages article articles post posts thread threads discussion discussions topic
-    topics site sites one some any all both each reader readers user users people says say said saying
+    this that these those which who whom what where when how why find search show give list
+    read quote
+    get open locate page pages article articles post posts thread threads discussion
+    discussions topic
+    topics site sites one some any all both each reader readers user users people says say said
+    saying
     mention mentions mentioned public official text entry document documentation doc docs""".split()
 )
 _ZH_META = re.compile(
@@ -143,7 +150,12 @@ class SiteRequirement:
     content_page: bool  # the user wants a specific post/page, not the site home
 
     def to_dict(self) -> dict[str, Any]:
-        return {"site": self.site.key, "name": self.site.name, "domains": list(self.domains), "content_page": self.content_page}
+        return {
+            "site": self.site.key,
+            "name": self.site.name,
+            "domains": list(self.domains),
+            "content_page": self.content_page,
+        }
 
 
 @dataclass(slots=True)
@@ -319,7 +331,12 @@ def keywords(text: str, *, drop_sites: bool = True) -> str:
             for domain in site.domains:
                 out = re.sub(re.escape(domain) + r"\s*[上里中]?", " ", out, flags=re.I)
             for pattern in site.alias_patterns:
-                out = re.sub(pattern.pattern + r"(?:\.(?:net|com|org))?\s*[上里中]?", " ", out, flags=pattern.flags)
+                out = re.sub(
+                    pattern.pattern + r"(?:\.(?:net|com|org))?\s*[上里中]?",
+                    " ",
+                    out,
+                    flags=pattern.flags,
+                )
     out = _ZH_META.sub(" ", out)
     out = re.sub(r"(?<![A-Za-z0-9])r/", " ", out)
     words = []
@@ -360,7 +377,9 @@ def analyze(query: str, *, include_domains: list[str] | None = None) -> QueryInt
         for _, site in mentioned_sites(query):
             if used_as_place(query, site):
                 intent.sites.append(
-                    SiteRequirement(site=site, domains=_site_domains(site, query), content_page=True)
+                    SiteRequirement(
+                        site=site, domains=_site_domains(site, query), content_page=True
+                    )
                 )
             else:
                 intent.mentioned.append(site.key)
@@ -369,9 +388,13 @@ def analyze(query: str, *, include_domains: list[str] | None = None) -> QueryInt
         # site, so site-native search and thread reading still apply.
         for raw in include_domains:
             domain = raw.strip().lower().lstrip(".")
-            site = site_for_url(f"https://{domain}/")
-            if site is not None and not any(r.site.key == site.key for r in intent.sites):
-                intent.sites.append(SiteRequirement(site=site, domains=(domain,), content_page=True))
+            domain_site = site_for_url(f"https://{domain}/")
+            if domain_site is not None and not any(
+                r.site.key == domain_site.key for r in intent.sites
+            ):
+                intent.sites.append(
+                    SiteRequirement(site=domain_site, domains=(domain,), content_page=True)
+                )
     intent.comments = bool(COMMENT_RE.search(query))
     intent.thread = bool(THREAD_RE.search(query)) or intent.comments
     intent.official = bool(OFFICIAL_RE.search(query))
@@ -385,9 +408,13 @@ def analyze(query: str, *, include_domains: list[str] | None = None) -> QueryInt
     elif WANT_ZH_RE.search(query) and language == "en":
         intent.target_language = "zh"
         intent.target_language_explicit = True
-    elif intent.sites and all(req.site.language == "en" for req in intent.sites) and language == "zh":
+    elif (
+        intent.sites and all(req.site.language == "en" for req in intent.sites) and language == "zh"
+    ):
         intent.target_language = "en"
-    elif intent.sites and all(req.site.language == "zh" for req in intent.sites) and language == "en":
+    elif (
+        intent.sites and all(req.site.language == "zh" for req in intent.sites) and language == "en"
+    ):
         intent.target_language = "zh"
 
     intent.recency_hours = _recency_hours(query)

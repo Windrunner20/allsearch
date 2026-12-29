@@ -108,9 +108,18 @@ async def test_stdio_session_reuses_cache_and_pages_records(mock_provider: tuple
         async with ClientSession(read, write) as session:
             await session.initialize()
             listed = await session.list_tools()
-            assert {tool.name for tool in listed.tools} == {"search", "fetch", "health", "read_result"}
-            first = _payload(await session.call_tool("search", {"query": "长连接", "depth": "fast"}))
-            second = _payload(await session.call_tool("search", {"query": "长连接", "depth": "fast"}))
+            assert {tool.name for tool in listed.tools} == {
+                "search",
+                "fetch",
+                "health",
+                "read_result",
+            }
+            first = _payload(
+                await session.call_tool("search", {"query": "长连接", "depth": "fast"})
+            )
+            second = _payload(
+                await session.call_tool("search", {"query": "长连接", "depth": "fast"})
+            )
             assert first["cache"]["hit"] is False
             # An identical call in the same session replays the stored record.
             assert second["result_id"] == first["result_id"]
@@ -120,7 +129,12 @@ async def test_stdio_session_reuses_cache_and_pages_records(mock_provider: tuple
             page = _payload(
                 await session.call_tool(
                     "read_result",
-                    {"result_id": first["result_id"], "fields": ["citations"], "offset": 0, "limit": 2},
+                    {
+                        "result_id": first["result_id"],
+                        "fields": ["citations"],
+                        "offset": 0,
+                        "limit": 2,
+                    },
                 )
             )
             assert page["data"]["citations_total"] >= 3

@@ -37,7 +37,7 @@ def test_per_owner_cap_does_not_evict_other_owners(tmp_path):
     assert alive == ids[-3:]
 
 
-def test_legacy_and_orphan_files_are_cleaned(tmp_path):
+def test_unrecognized_files_preserved_and_owned_orphans_cleaned(tmp_path):
     store = RecordStore(tmp_path, ttl_seconds=600, max_entries=50)
     legacy = tmp_path / ("a" * 16 + ".json")
     legacy.write_text("{}", encoding="utf-8")
@@ -46,8 +46,13 @@ def test_legacy_and_orphan_files_are_cleaned(tmp_path):
     old = time.time() - 3600
     os.utime(orphan, (old, old))
     store.put("search", {"n": 1})
-    assert not legacy.exists()
-    assert not orphan.exists()
+    assert legacy.exists()
+    assert orphan.exists()
+    owned = tmp_path / (".tmp-" + "a" * 12 + "-" + "b" * 16 + "_" + "c" * 24 + ".json")
+    owned.touch()
+    os.utime(owned, (old, old))
+    store.cleanup()
+    assert not owned.exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")

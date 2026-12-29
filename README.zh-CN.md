@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/Windrunner20/allsearch/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/Windrunner20/allsearch/tests.yml?branch=main&style=flat-square&label=tests" alt="Tests status"></a>
-  <a href="https://github.com/Windrunner20/allsearch/releases/tag/v0.3.1"><img src="https://img.shields.io/badge/release-v0.3.1-0891b2?style=flat-square" alt="Release v0.3.1"></a>
+  <a href="https://github.com/Windrunner20/allsearch/releases/tag/v0.3.2"><img src="https://img.shields.io/badge/release-v0.3.2-0891b2?style=flat-square" alt="Release v0.3.2"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-0f766e?style=flat-square" alt="Python 3.11, 3.12, 3.13"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/MCP_SDK-1.26.0-155e75?style=flat-square" alt="MCP Python SDK 1.26.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Windrunner20/allsearch?style=flat-square" alt="MIT License"></a>
@@ -37,6 +37,8 @@
 AllSearch 同时提供与现代原生搜索的同题盲评对决数据，以及仓库内可离线复现重算的 39+9 题基准套件（见 [`benchmarks/`](benchmarks/README.md) 与 [`docs/REPORT-0.3.md`](docs/REPORT-0.3.md)）。
 
 ### 1. 三方同题盲评擂台（5 道真实工程深研难题，满分 100 分）
+
+> 五题盲评仅有历史汇总，缺少完整的逐题判分与链接核验档案。下方 39+9 题可离线重算，三轮工具交集来自不同候选提交。
 
 在同一时间窗口下，使用 5 道高难度工程检索题（① HN + V2EX 跨语言 SQLite 生产高并发写踩坑与反对意见、② Python 3.13/3.14 free-threaded PEP 703/779 官方状态与 C 扩展兼容核查、③ macOS 下 OrbStack 对比 Docker Desktop 内存回收/文件 IO/企业 VPN 已知坑点、④ MCP Python SDK Streamable HTTP 客户端断连报错与 Issue/PR 溯源、⑤ 中文封闭社区 AI 编程工具重度体验对比与边界诚实度）对三套系统进行测试。输出结果经匿名脱敏后，由独立裁判模型按 4 个维度（每项 `0–5` 分，单题 `20` 分，总分 `100`）盲评，并对引用的直链逐一发 HTTP 请求核验真实性：
 
@@ -70,9 +72,9 @@ AllSearch 同时提供与现代原生搜索的同题盲评对决数据，以及�
 
 ```bash
 # 推荐：作为独立命令行工具安装
-uv tool install git+https://github.com/Windrunner20/allsearch@v0.3.1
+uv tool install git+https://github.com/Windrunner20/allsearch@v0.3.2
 # 或
-pipx install git+https://github.com/Windrunner20/allsearch@v0.3.1
+pipx install git+https://github.com/Windrunner20/allsearch@v0.3.2
 ```
 
 <details>
@@ -116,7 +118,7 @@ allsearch --version
 allsearch check
 ```
 
-成功信号：`allsearch --version` 输出 `allsearch 0.3.1`；`allsearch check` 打印解析后的 JSON 配置摘要（`xai.api_key` 为 `true`，且不会打印任何明文密钥）。
+成功信号：`allsearch --version` 输出 `allsearch 0.3.2`；`allsearch check` 打印解析后的 JSON 配置摘要（`xai.api_key` 为 `true`，且不会打印任何明文密钥）。
 
 ### 4. 接入 MCP 客户端
 
@@ -211,6 +213,14 @@ ALLSEARCH_HTTP_TOKENS_FILE=./tokens allsearch --transport streamable-http --host
 | `ALLSEARCH_HTTP_TOKENS_FILE` | 空 | `streamable-http` 模式下的哈希 Token 文件路径 |
 
 完整环境变量说明见 [`.env.example`](.env.example)。
+
+### 记录、隐私与部署
+
+- 只将 `ALLSEARCH_RECORD_DIR` 指向专用私有目录。新建目录权限为 0700，已有目录保持原权限。记录默认一小时过期，服务运行时定期清理，停机期间不会主动删除。升级前的文件不会被批量改写，请单独检查旧数据。
+- 常见密钥字段会被遮盖，但查询和正文仍可能含敏感信息。上游会收到所需查询或 URL。记录是本地明文，避免提交秘密或签名链接。使用 `ALLSEARCH_OUTPUT_MODE=full` 可关闭服务端结果落盘，同时取消摘要和分页。旧 Pi 桥仍会保存独立工件。
+- `read_result` 返回 `data.items_truncated` 时，可指定单个字段和从 0 开始的 `item_index`，用 `offset`、`limit` 和 `next_offset` 在 `data.content` 读取结果正文（缺失时为摘要）、评论或帖子正文。页面字节数按单个 JSON 文本块计算，空间不足时会缩减会话提示。
+- `fresh=true` 会刷新原生来源缓存。会话复用不延长原有效期。并发上限由进程内的共享传输层执行。记录总大小和单用户上限均默认 32 MiB，共享服务可调低 `ALLSEARCH_RECORD_MAX_BYTES_PER_OWNER`。内存缓存按序列化大小默认限制为 64 MiB。
+- Compose 显式使用 HTTP 和 8000 端口。确保 UID 10001 可读令牌摘要文件。仅用文件鉴权时清空单令牌变量，两种配置同时存在时均生效。对外服务设置 TLS、Host 与 Origin 允许列表。详见 [部署说明](deploy/README.md)。
 
 ## 安全、已知限制与离线测试
 

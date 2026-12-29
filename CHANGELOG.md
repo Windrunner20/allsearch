@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.2 (2026-12-29)
+
+### Security & Reliability
+
+- Hardened local record storage: `RecordStore` cleanup no longer mutates or
+  deletes files it does not own, adds total and per-owner byte quotas (32 MiB
+  each by default), redacts sensitive fields, and prunes expired records in
+  the background while running.
+- Coverage evaluation now requires evidence from the same source; provider
+  errors are retried and native providers refresh caches when `fresh=true` is
+  requested.
+- Enforced exact UTF-8 byte bounds on compact output and added zero-based
+  `item_index` pagination for `read_result`.
+- Search and health probe cancellation now interrupts in-flight work, streamed
+  provider responses are size-capped, and blocking I/O and DNS lookups run on a
+  bounded thread pool.
+- Docker Compose overrides transport, host and port for loopback HTTP, ships a
+  pinned hash-locked runtime dependency file, and CI smoke-tests the Compose
+  stack.
+- The Pi bridge keeps full output mode and isolates extension artifacts per
+  owner.
+
 ## 0.3.1 (2026-12-25)
 
 ### Fixed

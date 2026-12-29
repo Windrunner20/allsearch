@@ -17,16 +17,26 @@ import json
 import os
 import re
 import secrets
+import stat as modes
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+from allsearch.errors import sanitize
 from allsearch.paths import ensure_private_dir, state_dir
 
 # 0.2 issued 16 hex characters; 0.3 issues 24. Both shapes are accepted.
 _ID_RE = re.compile(r"^[0-9a-f]{16,32}$")
-_FILE_RE = re.compile(r"^[0-9a-f]{16}_[0-9a-f]{16,32}\.json$")
+_NAME = r"[0-9a-f]{16}_[0-9a-f]{24}\.json"
+_FILE_RE = re.compile(_NAME)
+_TMP_RE = re.compile(r"\.tmp-[0-9a-f]{12}-" + _NAME)
+
+
+class RecordTooLarge(ValueError):
+    """The previous records remain intact."""
+
+
 LOCAL_OWNER = "local"
 
 
@@ -38,6 +48,21 @@ def owner_key(owner: str) -> str:
     return hashlib.sha256((owner or LOCAL_OWNER).encode("utf-8")).hexdigest()[:16]
 
 
+def _owned_header(path: Path, owner: str, rid: str) -> bool:
+    # _write_atomic writes these three fields first. Avoid loading entire records.
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(128)
+    except OSError:
+        return False
+    return any(
+        header.startswith(
+            json.dumps({"result_id": rid, "kind": kind, "owner": owner})[:-1].encode() + b","
+        )
+        for kind in ("fetch", "search")
+    )
+
+
 class RecordStore:
     def __init__(
         self,
@@ -47,11 +72,15 @@ class RecordStore:
         max_entries: int = 200,
         max_bytes: int = 33_554_432,
         max_entries_per_owner: int | None = None,
+        max_bytes_per_owner: int | None = None,
     ) -> None:
         self.directory = Path(directory) if directory else default_record_dir()
+        if self.directory.is_symlink():
+            raise ValueError("record directory cannot be a symlink")
         self.ttl_seconds = ttl_seconds
         self.max_entries = max_entries
         self.max_bytes = max_bytes
+        self.owner_bytes = min(max_bytes, max_bytes_per_owner or max_bytes)
         self.max_entries_per_owner = max_entries_per_owner or max_entries
         self._lock = threading.RLock()
         ensure_private_dir(self.directory)
@@ -64,6 +93,8 @@ class RecordStore:
         owner: str = LOCAL_OWNER,
         now: float | None = None,
     ) -> str:
+        if kind not in ("search", "fetch"):
+            raise ValueError("unknown record kind")
         with self._lock:
             created = time.time() if now is None else now
             result_id = secrets.token_hex(12)
@@ -73,10 +104,10 @@ class RecordStore:
                 "owner": owner_key(owner),
                 "created_at": created,
                 "ttl_seconds": self.ttl_seconds,
-                "response": response,
+                "response": sanitize(response),
             }
             self._write_atomic(self._path(owner, result_id), payload, created)
-            self._cleanup_locked(now=created)
+            self._cleanup_locked(now=created, newest=result_id)
             return result_id
 
     def get(
@@ -90,18 +121,28 @@ class RecordStore:
             return None
         path = self._path(owner, result_id)
         try:
+            if not modes.S_ISREG(path.lstat().st_mode):
+                return None
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeError, json.JSONDecodeError):
             return None
-        if not isinstance(payload, dict) or payload.get("owner") != owner_key(owner):
+        if (
+            not isinstance(payload, dict)
+            or payload.get("owner") != owner_key(owner)
+            or payload.get("result_id") != result_id
+            or not isinstance(payload.get("response"), dict)
+        ):
             return None
-        created = float(payload.get("created_at") or 0)
-        ttl = float(payload.get("ttl_seconds") or self.ttl_seconds)
+        try:
+            created = float(payload.get("created_at") or 0)
+            ttl = min(self.ttl_seconds, float(payload.get("ttl_seconds") or self.ttl_seconds))
+        except (ValueError, TypeError):
+            return None
         current = time.time() if now is None else now
         if current - created > ttl:
             path.unlink(missing_ok=True)
             return None
-        return payload
+        return sanitize(payload)
 
     def cleanup(self, *, now: float | None = None) -> int:
         with self._lock:
@@ -110,6 +151,8 @@ class RecordStore:
     def _write_atomic(self, path: Path, payload: dict[str, Any], created: float) -> None:
         tmp = path.with_name(f".tmp-{secrets.token_hex(6)}-{path.name}")
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        if len(data) > self.owner_bytes:
+            raise RecordTooLarge("record too large")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         fd = os.open(tmp, flags, 0o600)
         try:
@@ -122,44 +165,48 @@ class RecordStore:
             tmp.unlink(missing_ok=True)
             raise
 
-    def _cleanup_locked(self, *, now: float | None) -> int:
+    def _cleanup_locked(self, *, now: float | None, newest: str | None = None) -> int:
         current = time.time() if now is None else now
         kept: list[tuple[float, int, str, Path]] = []
         removed = 0
         for path in self.directory.iterdir():
             name = path.name
+            if not (_FILE_RE.fullmatch(name) or _TMP_RE.fullmatch(name)):
+                continue
             try:
-                stat = path.stat()
+                stat = path.lstat()
             except OSError:
                 continue
-            if name.startswith(".tmp-"):
+            if not modes.S_ISREG(stat.st_mode):
+                continue
+            if _TMP_RE.fullmatch(name):
                 # Orphans from a crashed writer. Live temp files are seconds old.
                 if current - stat.st_mtime > 300:
                     path.unlink(missing_ok=True)
                 continue
-            if not name.endswith(".json"):
+            # Avoid managing unrelated files even when a filename happens to match.
+            owner, rid = path.stem.split("_", 1)
+            if not _owned_header(path, owner, rid):
                 continue
-            if not _FILE_RE.fullmatch(name) or current - stat.st_mtime > self.ttl_seconds:
-                # Expired, or a 0.2-era record that no owner can address.
+            if current - stat.st_mtime > self.ttl_seconds:
                 path.unlink(missing_ok=True)
                 removed += 1
                 continue
-            kept.append((stat.st_mtime, stat.st_size, name.split("_", 1)[0], path))
-        kept.sort(key=lambda item: item[0])
-
-        per_owner: dict[str, int] = {}
-        for _, _, owner, _ in kept:
-            per_owner[owner] = per_owner.get(owner, 0) + 1
+            kept.append((stat.st_mtime, stat.st_size, owner, path))
+        kept.sort(key=lambda item: (newest is not None and item[3].stem.endswith(newest), item[0]))
+        counts: dict[str, int] = {}
+        sizes: dict[str, int] = {}
         survivors: list[tuple[float, int, str, Path]] = []
-        for item in kept:
-            owner = item[2]
-            if per_owner[owner] > self.max_entries_per_owner:
-                item[3].unlink(missing_ok=True)
-                per_owner[owner] -= 1
+        for item in reversed(kept):
+            _, size, owner, path = item
+            counts[owner] = counts.get(owner, 0) + 1
+            sizes[owner] = sizes.get(owner, 0) + size
+            if counts[owner] > self.max_entries_per_owner or sizes[owner] > self.owner_bytes:
+                path.unlink(missing_ok=True)
                 removed += 1
             else:
                 survivors.append(item)
-
+        survivors.reverse()
         total = sum(size for _, size, _, _ in survivors)
         while survivors and (len(survivors) > self.max_entries or total > self.max_bytes):
             _, size, _, path = survivors.pop(0)

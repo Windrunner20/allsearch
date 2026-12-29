@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "allsearch"
-version = "0.3.1"
+version = "0.3.2"
 description = "Client-agnostic MCP search server: evidence-checked web search, forum threads and comments, bounded output"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -59,6 +59,8 @@ filterwarnings = [
 ]
 
 [tool.ruff]
+# Historical scorer is kept byte-for-byte for reproducibility.
+extend-exclude = ["benchmarks/grader_v1.py"]
 line-length = 100
 target-version = "py311"
 
@@ -69,4 +71,4 @@ select = ["E", "F", "I", "B", "UP"]
 python_version = "3.11"
 strict = false
 ignore_missing_imports = true
-packages = ["allsearch"]
+files = ["src/allsearch"]

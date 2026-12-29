@@ -42,7 +42,16 @@ _SEARCH_FIELDS = {
     "threads",
     "comments",
 }
-_FETCH_FIELDS = {"content", "title", "errors", "warnings", "metadata", "route", "comments", "thread"}
+_FETCH_FIELDS = {
+    "content",
+    "title",
+    "errors",
+    "warnings",
+    "metadata",
+    "route",
+    "comments",
+    "thread",
+}
 _LIST_FIELDS = {"results", "citations", "errors", "warnings", "route", "threads", "comments"}
 
 
@@ -87,10 +96,15 @@ def shrink(value: Any, *, max_str: int, max_items: int, depth: int = 4) -> Any:
             if index >= max_items * 2:
                 out["…"] = f"{len(value) - index} more keys"
                 break
-            out[clip(str(key), 64)] = shrink(item, max_str=max_str, max_items=max_items, depth=depth - 1)
+            out[clip(str(key), 64)] = shrink(
+                item, max_str=max_str, max_items=max_items, depth=depth - 1
+            )
         return out
     if isinstance(value, (list, tuple)):
-        items = [shrink(item, max_str=max_str, max_items=max_items, depth=depth - 1) for item in value[:max_items]]
+        items = [
+            shrink(item, max_str=max_str, max_items=max_items, depth=depth - 1)
+            for item in value[:max_items]
+        ]
         if len(value) > max_items:
             items.append(f"… {len(value) - max_items} more")
         return items
@@ -169,7 +183,9 @@ def _thread_brief(value: Any, *, limit: int, text_len: int) -> list[dict[str, An
                 "url": url,
                 "title": clip(thread.get("title"), 120),
                 "status": clip(thread.get("status"), 30),
-                "comments_total": thread.get("comments_total") if isinstance(thread.get("comments_total"), int) else None,
+                "comments_total": thread.get("comments_total")
+                if isinstance(thread.get("comments_total"), int)
+                else None,
                 "comments_read": len(comments),
                 "top_comments": [
                     {
@@ -188,7 +204,10 @@ def _next_steps(value: Any, *, limit: int) -> list[dict[str, Any]]:
     out = []
     for step in _dicts(value)[:limit]:
         url, _ = clip_url(step.get("url"))
-        item = {"tool": clip(step.get("tool"), 30), "why": clip(step.get("why"), 120)}
+        item: dict[str, Any] = {
+            "tool": clip(step.get("tool"), 30),
+            "why": clip(step.get("why"), 120),
+        }
         if url:
             item["url"] = url
         if step.get("query"):
@@ -209,9 +228,13 @@ def build_search_summary(full: dict[str, Any], result_id: str, *, max_bytes: int
     max_bytes = max(SUMMARY_FLOOR_BYTES, int(max_bytes))
     results = _dicts(full.get("results"))
     citations = _dicts(full.get("citations"))
-    answer = full.get("answer") if isinstance(full.get("answer"), str) else ""
-    warnings = [str(item) for item in full.get("warnings") or [] if item is not None] if isinstance(full.get("warnings"), list) else []
-    cache = full.get("cache") if isinstance(full.get("cache"), dict) else {}
+    answer = full["answer"] if isinstance(full.get("answer"), str) else ""
+    warnings = (
+        [str(item) for item in full.get("warnings") or [] if item is not None]
+        if isinstance(full.get("warnings"), list)
+        else []
+    )
+    cache = full["cache"] if isinstance(full.get("cache"), dict) else {}
     threads = _dicts(full.get("threads"))
 
     def pack(level: int, citation_count: int | None, result_count: int | None) -> dict[str, Any]:
@@ -240,8 +263,15 @@ def build_search_summary(full: dict[str, Any], result_id: str, *, max_bytes: int
             "answer": clip(answer, answer_len),
             "answer_chars": len(answer),
             "evidence": _evidence(full.get("evidence")),
-            "cache": {"hit": bool(cache.get("hit")), "age_seconds": cache.get("age_seconds", 0) if isinstance(cache.get("age_seconds", 0), (int, float)) else 0},
-            "timing_ms": full.get("timing_ms", 0) if isinstance(full.get("timing_ms", 0), int) else 0,
+            "cache": {
+                "hit": bool(cache.get("hit")),
+                "age_seconds": cache.get("age_seconds", 0)
+                if isinstance(cache.get("age_seconds", 0), (int, float))
+                else 0,
+            },
+            "timing_ms": full.get("timing_ms", 0)
+            if isinstance(full.get("timing_ms", 0), int)
+            else 0,
             "warning_count": len(warnings),
             "warnings": [clip(item, 160) for item in warnings[: 8 if level < 2 else 3]],
             "errors": _errors(full.get("errors"), limit=6 if level < 2 else 3),
@@ -254,7 +284,11 @@ def build_search_summary(full: dict[str, Any], result_id: str, *, max_bytes: int
                     "title": clip(item.get("title"), title_len),
                     "url": url_of(item),
                     "snippet": clip(item.get("snippet"), snippet_len),
-                    "providers": [clip(p, 30) for p in (item.get("matched_providers") or [item.get("provider")])[:6] if p],
+                    "providers": [
+                        clip(p, 30)
+                        for p in (item.get("matched_providers") or [item.get("provider")])[:6]
+                        if p
+                    ],
                 }
                 for item in shown_results
             ],
@@ -274,7 +308,9 @@ def build_search_summary(full: dict[str, Any], result_id: str, *, max_bytes: int
         if coverage is not None:
             payload["coverage"] = coverage
         if threads:
-            payload["threads"] = _thread_brief(threads, limit=4 if level < 2 else 2, text_len=comment_len)
+            payload["threads"] = _thread_brief(
+                threads, limit=4 if level < 2 else 2, text_len=comment_len
+            )
         steps = _next_steps(full.get("next_steps"), limit=4 if level < 2 else 2)
         if steps:
             payload["next_steps"] = steps
@@ -306,11 +342,11 @@ def build_search_summary(full: dict[str, Any], result_id: str, *, max_bytes: int
 
 def build_fetch_summary(full: dict[str, Any], result_id: str, *, max_bytes: int) -> dict[str, Any]:
     max_bytes = max(SUMMARY_FLOOR_BYTES, int(max_bytes))
-    content = full.get("content") if isinstance(full.get("content"), str) else ""
-    thread = full.get("thread") if isinstance(full.get("thread"), dict) else None
+    content = full["content"] if isinstance(full.get("content"), str) else ""
+    thread = full["thread"] if isinstance(full.get("thread"), dict) else None
     url, url_cut = clip_url(full.get("url"))
     final_url, final_cut = clip_url(full.get("final_url"))
-    warnings = full.get("warnings") if isinstance(full.get("warnings"), list) else []
+    warnings = full["warnings"] if isinstance(full.get("warnings"), list) else []
     preview_len = 1000
     while True:
         payload: dict[str, Any] = {
@@ -387,7 +423,9 @@ def _render_item(field: str, item: Any, text_len: int) -> Any:
         rendered = dict(item)
         rendered["text"] = clip(item.get("text"), max(text_len, 200))
         return shrink(rendered, max_str=max(text_len, URL_MAX_CHARS), max_items=8, depth=2)
-    return shrink(item, max_str=max(text_len, URL_MAX_CHARS) if text_len else 200, max_items=8, depth=3)
+    return shrink(
+        item, max_str=max(text_len, URL_MAX_CHARS) if text_len else 200, max_items=8, depth=3
+    )
 
 
 def _list_source(response: dict[str, Any], field: str) -> list[Any]:
@@ -423,6 +461,7 @@ def project_record(
     offset: int,
     limit: int,
     max_bytes: int,
+    item_index: int | None = None,
 ) -> dict[str, Any]:
     """One page of a stored record.
 
@@ -432,45 +471,85 @@ def project_record(
     ``next_offset`` is the smallest of them.
     """
     kind = str(record.get("kind") or "")
-    response = record.get("response") if isinstance(record.get("response"), dict) else {}
+    response = record["response"] if isinstance(record.get("response"), dict) else {}
     allowed = _FETCH_FIELDS if kind == "fetch" else _SEARCH_FIELDS
-    selected = list(dict.fromkeys(fields or (["content"] if kind == "fetch" else ["results", "citations"])))
+    selected = list(
+        dict.fromkeys(fields or (["content"] if kind == "fetch" else ["results", "citations"]))
+    )
+    if item_index is not None:
+        if (
+            len(selected) != 1
+            or selected[0] not in {"results", "comments", "threads"}
+            or selected[0] not in allowed
+        ):
+            raise ValueError("item_index requires one of results, comments or threads")
+        field = selected[0]
+        items = _list_source(response, field)
+        if not 0 <= item_index < len(items) or not isinstance(items[item_index], dict):
+            raise ValueError("item_index out of range")
+        item = items[item_index]
+        body = {"results": "content", "threads": "body", "comments": "text"}[field]
+        text = item.get(body) or (item.get("snippet") if field == "results" else "") or ""
+        response = {"content": text}
+        selected = ["content"]
+        allowed = _FETCH_FIELDS
     unknown = [field for field in selected if field not in allowed]
     if unknown:
-        raise ValueError(f"unsupported fields: {', '.join(unknown)}; allowed: {', '.join(sorted(allowed))}")
+        raise ValueError(
+            f"unsupported fields: {', '.join(unknown)}; allowed: {', '.join(sorted(allowed))}"
+        )
     offset = max(0, int(offset))
     ceiling = max(512, min(int(max_bytes), READ_MAX_BYTES))
     text_fields = [field for field in selected if field in _TEXT_FIELDS]
     list_fields = [field for field in selected if field in _LIST_FIELDS]
-    other_fields = [field for field in selected if field not in _TEXT_FIELDS and field not in _LIST_FIELDS]
+    other_fields = [
+        field for field in selected if field not in _TEXT_FIELDS and field not in _LIST_FIELDS
+    ]
     text_limit = max(1, min(int(limit), 200_000)) if text_fields else 0
     item_limit = max(1, min(int(limit), 50)) if list_fields else 0
     if text_fields and list_fields and int(limit) > 50:
         # A character-sized limit is meaningless for list fields.
         item_limit = 10
 
-    def render(item_cap: int, item_text_len: int, text_budget: int) -> tuple[dict[str, Any], dict[str, int | None]]:
+    def render(
+        item_cap: int, item_text_len: int, text_budget: int
+    ) -> tuple[dict[str, Any], dict[str, int | None]]:
         data: dict[str, Any] = {}
         next_offsets: dict[str, int | None] = {}
         per_text_budget = max(64, text_budget // max(1, len(text_fields))) if text_fields else 0
         for field in text_fields:
-            text = response.get(field) if isinstance(response.get(field), str) else ""
+            text = response[field] if isinstance(response.get(field), str) else ""
             page, used = _text_page(text, offset, text_limit, per_text_budget)
             data[field] = page
             data[f"{field}_chars"] = len(text)
             next_offsets[field] = offset + used if offset + used < len(text) else None
         for field in list_fields:
             items = _list_source(response, field)
-            page = items[offset : offset + item_cap]
-            data[field] = [_render_item(field, item, item_text_len) for item in page]
+            rows = items[offset : offset + item_cap]
+            data[field] = [_render_item(field, item, item_text_len) for item in rows]
+            if field in {"results", "threads", "comments"} and any(
+                isinstance(row, dict)
+                and any(
+                    row.get(k) and row.get(k) != shown.get(k)
+                    for k in ("content", "snippet", "title", "body", "text", "url")
+                )
+                for row, shown in zip(rows, data[field], strict=True)
+            ):
+                data["items_truncated"] = True
             data[f"{field}_total"] = len(items)
             if field == "comments":
                 data["comments_relevant"] = sum(
-                    1 for c in items if isinstance(c, dict) and isinstance(c.get("relevance"), (int, float)) and c["relevance"] > 0
+                    1
+                    for c in items
+                    if isinstance(c, dict)
+                    and isinstance(c.get("relevance"), (int, float))
+                    and c["relevance"] > 0
                 )
-            next_offsets[field] = offset + len(page) if offset + len(page) < len(items) else None
+            next_offsets[field] = offset + len(rows) if offset + len(rows) < len(items) else None
         for field in other_fields:
-            data[field] = shrink(response.get(field), max_str=item_text_len or 120, max_items=16, depth=3)
+            data[field] = shrink(
+                response.get(field), max_str=item_text_len or 120, max_items=16, depth=3
+            )
         return data, next_offsets
 
     def envelope(data: dict[str, Any], next_offsets: dict[str, int | None]) -> dict[str, Any]:
@@ -479,10 +558,15 @@ def project_record(
             "result_id": record.get("result_id"),
             "kind": kind,
             "fields": selected,
+            **(
+                {"item_index": item_index, "source_field": fields[0]}
+                if item_index is not None and fields
+                else {}
+            ),
             "offset": offset,
             "next_offset": min(pending) if pending else None,
             "next_offsets": next_offsets,
-            "truncated": bool(pending),
+            "truncated": bool(pending) or bool(data.get("items_truncated")),
             "data": data,
         }
 
@@ -506,13 +590,14 @@ def project_record(
         if text_fields and text_budget > 64:
             text_budget = 64
             continue
-        # Unreachable for well-formed records. Still advance the cursor so a
-        # client paging in a loop cannot spin on the same offset forever.
-        skipped = {field: offset + 1 for field in list_fields}
-        skipped.update({field: offset + 64 for field in text_fields})
-        payload = envelope(
-            {"note": "page exceeded the output ceiling and was skipped; request one field at a time"},
-            skipped,
-        )
-        break
+        # Keep the actual cursor. Clip object previews, never skip unread text.
+        for width in (60, 24, 8):
+            preview = dict(data)
+            preview["items_truncated"] = True
+            for name in list_fields + other_fields:
+                preview[name] = shrink(data[name], max_str=width, max_items=2, depth=2)
+            payload = envelope(preview, next_offsets)
+            if size_of(payload) <= ceiling:
+                return payload
+        raise ValueError("page exceeds budget, increase max_bytes or request fewer fields")
     return payload

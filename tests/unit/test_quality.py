@@ -12,7 +12,9 @@ from allsearch.quality import (
 
 
 def test_insufficient_without_citations(base_config):
-    primary = ProviderSearchResult(provider="xai", query="q", answer="long " * 100, results=[], citations=[])
+    primary = ProviderSearchResult(
+        provider="xai", query="q", answer="long " * 100, results=[], citations=[]
+    )
     result = evaluate_primary_sufficiency(primary, base_config, depth="balanced")
     assert result.sufficient is False
     assert any("citations" in r or "long_answer" in r for r in result.reasons)
@@ -49,7 +51,12 @@ def test_select_urls_prefers_empty_snippet():
 
 def test_content_quality_markers():
     assert content_quality_issue("") == "empty_content"
-    assert content_quality_issue("please complete the captcha challenge to continue browsing this site now") == "anti_bot_shell"
+    assert (
+        content_quality_issue(
+            "please complete the captcha challenge to continue browsing this site now"
+        )
+        == "anti_bot_shell"
+    )
 
 
 def test_sufficiency_domain_include_blocks_all(base_config):
@@ -126,7 +133,12 @@ def test_urls_only_in_answer_text_are_not_evidence(base_config):
         query="q",
         answer="ok",
         results=[
-            ProviderResultItem(title=name, url=f"https://{name}.com/1", provider="xai", metadata={"from_answer": True})
+            ProviderResultItem(
+                title=name,
+                url=f"https://{name}.com/1",
+                provider="xai",
+                metadata={"from_answer": True},
+            )
             for name in ("a", "b", "c")
         ],
         citations=[],

@@ -67,7 +67,9 @@ def test_page_match_comment_and_paywall_are_separate():
         cases["wiki-en-tcp"],
         {
             "answer": "The default port is 80.",
-            "results": [{"url": "https://en.wikipedia.org/", "title": "Wikipedia", "snippet": "80"}],
+            "results": [
+                {"url": "https://en.wikipedia.org/", "title": "Wikipedia", "snippet": "80"}
+            ],
         },
     )
     assert homepage["scores"]["discovery"]["status"] == "fail"
@@ -92,7 +94,9 @@ def test_page_match_comment_and_paywall_are_separate():
         cases["hn-comment-dissent"],
         {
             "answer": "The submission title mentions SQLite.",
-            "results": [{"url": "https://news.ycombinator.com/item?id=23508923", "title": "SQLite"}],
+            "results": [
+                {"url": "https://news.ycombinator.com/item?id=23508923", "title": "SQLite"}
+            ],
         },
     )
     assert title_only["scores"]["comments"]["status"] == "not_attempted"
@@ -193,16 +197,22 @@ def test_stop_rule_follows_requested_evidence_not_citation_counts(base_config):
     assert both_docs["sufficient"] is True
 
     # "Hacker News" is a site name, not a request for news.
-    assert current_stop_decision(
-        base_config,
-        "Hacker News discussion of SQLite as an application file format",
-        ["https://news.ycombinator.com/item?id=23508923"],
-    )["recency"] is False
-    assert current_stop_decision(
-        base_config,
-        "HN item 23508923 SQLite application file format",
-        ["https://news.ycombinator.com/item?id=23508923"],
-    )["recency"] is False
+    assert (
+        current_stop_decision(
+            base_config,
+            "Hacker News discussion of SQLite as an application file format",
+            ["https://news.ycombinator.com/item?id=23508923"],
+        )["recency"]
+        is False
+    )
+    assert (
+        current_stop_decision(
+            base_config,
+            "HN item 23508923 SQLite application file format",
+            ["https://news.ycombinator.com/item?id=23508923"],
+        )["recency"]
+        is False
+    )
 
 
 def test_stale_news_fails_the_freshness_task():
@@ -266,7 +276,13 @@ def test_page_body_is_not_a_comment():
 def test_snippet_mentioning_captcha_is_not_an_access_failure():
     case = next(item for item in load_cases(CASES) if item["id"] == "antibot-shell")
     observation = {
-        "results": [{"url": "https://github.com/x/chaptcha", "title": "captcha solver", "snippet": "captcha"}],
+        "results": [
+            {
+                "url": "https://github.com/x/chaptcha",
+                "title": "captcha solver",
+                "snippet": "captcha",
+            }
+        ],
         "fetched": [],
     }
     assert score_observation(case, observation)["observed_failure"] is None
@@ -275,7 +291,10 @@ def test_snippet_mentioning_captcha_is_not_an_access_failure():
 def test_timeout_is_its_own_outcome():
     case = next(item for item in load_cases(CASES) if item["id"] == "hn-comment-dissent")
     assert score_observation(case, {"timed_out": True, "answer": ""})["task"]["status"] == "timeout"
-    assert score_observation(case, {"skipped": "xai_auth_stopped"})["task"]["status"] == "not_attempted"
+    assert (
+        score_observation(case, {"skipped": "xai_auth_stopped"})["task"]["status"]
+        == "not_attempted"
+    )
 
 
 def test_percent_encoded_zh_wikipedia_title_matches():
@@ -288,7 +307,13 @@ def test_percent_encoded_zh_wikipedia_title_matches():
 def test_wsj_chemistry_article_no_longer_satisfies_physics_case():
     case = next(item for item in load_cases(CASES) if item["id"] == "paywall-wsj")
     url = "https://www.wsj.com/science/nobel-prize-in-chemistry-awarded-to-trio-62295a7d"
-    scored = score_observation(case, {"results": [{"url": url, "title": "Nobel"}], "fetched": [{"url": url, "content": "Nobel"}]})
+    scored = score_observation(
+        case,
+        {
+            "results": [{"url": url, "title": "Nobel"}],
+            "fetched": [{"url": url, "content": "Nobel"}],
+        },
+    )
     assert scored["scores"]["discovery"]["status"] == "fail"
 
 
@@ -332,11 +357,7 @@ def test_two_comments_are_not_complete_when_only_one_is_read():
     case = next(item for item in load_cases(CASES) if item["id"] == "hn-two-comments")
     scored = score_observation(
         case,
-        {
-            "comments": [
-                {"comment_id": "23552225", "text": "synchronous IO is the problem"}
-            ]
-        },
+        {"comments": [{"comment_id": "23552225", "text": "synchronous IO is the problem"}]},
     )
     assert scored["scores"]["comments"]["status"] == "partial"
     assert scored["task"]["status"] == "fail"

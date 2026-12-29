@@ -68,7 +68,9 @@ def _agent_observation(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _v2_observation(kind: str, observation: dict[str, Any], row: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+def _v2_observation(
+    kind: str, observation: dict[str, Any], row: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
     obs = copy.deepcopy(observation)
     flags: list[str] = []
     if kind == "agent":
@@ -87,7 +89,9 @@ def _v2_observation(kind: str, observation: dict[str, Any], row: dict[str, Any])
                 item["source"] = "page_body"
         flags.append("comments_were_page_bodies")
     stages = (obs.get("route") or {}).get("stages") or []
-    if any(stage.get("reason") == "deadline_exceeded" for stage in stages) and not obs.get("answer"):
+    if any(stage.get("reason") == "deadline_exceeded" for stage in stages) and not obs.get(
+        "answer"
+    ):
         obs["timed_out"] = True
         flags.append("search_deadline_exceeded")
     return obs, flags
@@ -193,7 +197,9 @@ def main(argv: list[str] | None = None) -> int:
     result = audit()
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
-        (args.out / "audit.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        (args.out / "audit.json").write_text(
+            json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
         (args.out / "AUDIT.md").write_text(render_markdown(result), encoding="utf-8")
     print(render_markdown(result))
     return 0

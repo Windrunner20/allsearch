@@ -2,8 +2,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { formatSize } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { readdir, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, readFile, unlink, rmdir, lstat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
@@ -19,7 +19,11 @@ const SEARCH_MAX_BYTES = 8 * 1024;
 const FETCH_MAX_BYTES = 6 * 1024;
 const HEALTH_MAX_BYTES = 4 * 1024;
 const ERROR_MAX_CHARS = 4_000;
-const ARTIFACT_PREFIX = "pi-allsearch-";
+const state = process.platform === "win32"
+  ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
+  : process.env.XDG_STATE_HOME || (process.platform === "darwin"
+      ? join(homedir(), "Library", "Application Support") : join(homedir(), ".local", "state"));
+const artifactRoot = resolve(state, "allsearch", "pi-artifacts");
 const ARTIFACT_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 
 const SEARCH_DEPTHS = ["fast", "balanced", "verify", "deep"] as const;
@@ -114,26 +118,34 @@ function parseEnvelope(stdout: string): BridgeEnvelope {
   throw new Error(`AllSearch bridge returned no JSON envelope: ${stdout.slice(-ERROR_MAX_CHARS)}`);
 }
 
-async function cleanupStaleArtifacts(now = Date.now()): Promise<number> {
-  let entries: string[];
+async function removeArtifact(path: string, stale = false): Promise<void> {
+  if (dirname(path) !== artifactRoot || !/^run-[a-z0-9_]{8}$/.test(path.slice(artifactRoot.length + 1))) return;
   try {
-    entries = await readdir(tmpdir());
-  } catch {
-    return 0;
-  }
-  let removed = 0;
-  await Promise.all(entries.filter((entry) => entry.startsWith(ARTIFACT_PREFIX)).map(async (entry) => {
-    const path = join(tmpdir(), entry);
-    try {
-      const metadata = await stat(path);
-      if (now - metadata.mtimeMs <= ARTIFACT_MAX_AGE_MS) return;
-      await rm(path, { recursive: true, force: true });
-      removed += 1;
-    } catch {
-      // Concurrent cleanup or missing artifact.
+    const info = await lstat(path);
+    if (!info.isDirectory() || (process.getuid && info.uid !== process.getuid())) return;
+    const marker = join(path, ".owner");
+    if (!(await lstat(marker)).isFile()) return;
+    const pid = Number(await readFile(marker, "ascii"));
+    if (!Number.isSafeInteger(pid) || pid <= 0) return;
+    if (stale) {
+      if (Date.now() - info.mtimeMs <= ARTIFACT_MAX_AGE_MS) return;
+      try { process.kill(pid, 0); return; }
+      catch (e) { if ((e as NodeJS.ErrnoException).code !== "ESRCH") return; }
+    } else if (pid !== process.pid) return;
+    const files = await readdir(path);
+    if (files.some(f => ![".owner", "fetch.json", "search.json", "health.json"].includes(f))) return;
+    for (const file of files) {
+      if (file !== ".owner") await unlink(join(path, file));
     }
-  }));
-  return removed;
+    await unlink(marker);
+    await rmdir(path);
+  } catch { /* Already removed, busy, or unavailable. */ }
+}
+
+async function cleanupStaleArtifacts(): Promise<void> {
+  for (const name of await readdir(artifactRoot).catch(() => [])) {
+    await removeArtifact(join(artifactRoot, name), true);
+  }
 }
 
 export default function registerAllSearch(pi: ExtensionAPI): void {
@@ -147,7 +159,7 @@ export default function registerAllSearch(pi: ExtensionAPI): void {
   pi.on("session_shutdown", async () => {
     const paths = [...sessionArtifacts];
     sessionArtifacts.clear();
-    await Promise.all(paths.map((path) => rm(path, { recursive: true, force: true })));
+    await Promise.all(paths.map((path) => removeArtifact(path)));
   });
   pi.on("before_agent_start", async (event) => ({
     systemPrompt: event.systemPrompt + buildPolicy(),
@@ -175,40 +187,42 @@ export default function registerAllSearch(pi: ExtensionAPI): void {
       return { content: [{ type: "text" as const, text }], details };
     }
 
-    const result = await pi.exec(
-      PYTHON,
-      [BRIDGE, tool, encodeArguments(args), "--max-bytes", String(reservation.bytes)],
-      { cwd: ALLSEARCH_ROOT, signal, timeout },
-    );
-    let envelope: BridgeEnvelope;
     try {
-      envelope = parseEnvelope(result.stdout);
-    } catch (error) {
-      reservation.settle(0);
-      const stderr = result.stderr.trim().slice(-ERROR_MAX_CHARS);
-      throw new Error(`${error instanceof Error ? error.message : String(error)}${stderr ? `\n${stderr}` : ""}`);
-    }
-
-    if (!envelope.ok || result.code !== 0) {
-      reservation.settle(0);
-      throw new Error(
-        `${envelope.error_type ?? "AllSearchError"}: ${(envelope.error ?? result.stderr ?? "unknown error").slice(0, ERROR_MAX_CHARS)}`,
+      const result = await pi.exec(
+        PYTHON,
+        [BRIDGE, tool, encodeArguments(args), "--max-bytes", String(reservation.bytes), "--owner-pid", String(process.pid)],
+        { cwd: ALLSEARCH_ROOT, signal, timeout },
       );
-    }
+      let envelope: BridgeEnvelope;
+      try {
+        envelope = parseEnvelope(result.stdout);
+      } catch (error) {
+        const stderr = result.stderr.trim().slice(-ERROR_MAX_CHARS);
+        throw new Error(`${error instanceof Error ? error.message : String(error)}${stderr ? `\n${stderr}` : ""}`);
+      }
 
-    if (envelope.artifact_directory) sessionArtifacts.add(envelope.artifact_directory);
-    const digest = envelope.digest ?? "AllSearch returned no digest.";
-    const outputBytes = Buffer.byteLength(digest, "utf8");
-    reservation.settle(outputBytes);
-    const details: AllSearchToolDetails = {
-      tool,
-      status: envelope.status,
-      artifactPath: envelope.artifact_path,
-      outputBytes,
-      remainingTurnOutputBytes: budget.remaining,
-      contextBudgetBytes: reservation.bytes,
-    };
-    return { content: [{ type: "text" as const, text: digest }], details };
+      if (!envelope.ok || result.code !== 0) {
+        throw new Error(
+          `${envelope.error_type ?? "AllSearchError"}: ${(envelope.error ?? result.stderr ?? "unknown error").slice(0, ERROR_MAX_CHARS)}`,
+        );
+      }
+
+      if (envelope.artifact_directory) sessionArtifacts.add(envelope.artifact_directory);
+      const digest = envelope.digest ?? "AllSearch returned no digest.";
+      const outputBytes = Buffer.byteLength(digest, "utf8");
+      reservation.settle(outputBytes);
+      const details: AllSearchToolDetails = {
+        tool,
+        status: envelope.status,
+        artifactPath: envelope.artifact_path,
+        outputBytes,
+        remainingTurnOutputBytes: budget.remaining,
+        contextBudgetBytes: reservation.bytes,
+      };
+      return { content: [{ type: "text" as const, text: digest }], details };
+    } finally {
+      reservation.settle(0);
+    }
   }
 
   pi.registerTool({
@@ -287,7 +301,7 @@ export default function registerAllSearch(pi: ExtensionAPI): void {
   pi.registerCommand("allsearch-status", {
     description: "Check whether the AllSearch Pi bridge and MCP runtime are installed.",
     handler: async (_args, ctx) => {
-      const result = await pi.exec(PYTHON, [BRIDGE, "health", encodeArguments({ probe: false }), "--max-bytes", "2048"], {
+      const result = await pi.exec(PYTHON, [BRIDGE, "health", encodeArguments({ probe: false }), "--max-bytes", "2048", "--owner-pid", String(process.pid)], {
         cwd: ALLSEARCH_ROOT,
         timeout: 60_000,
       });
@@ -307,7 +321,7 @@ export default function registerAllSearch(pi: ExtensionAPI): void {
     handler: async (_args, ctx) => {
       const paths = [...sessionArtifacts];
       sessionArtifacts.clear();
-      await Promise.all(paths.map((path) => rm(path, { recursive: true, force: true })));
+      await Promise.all(paths.map((path) => removeArtifact(path)));
       ctx.ui.notify(`Deleted ${paths.length} AllSearch artifact director${paths.length === 1 ? "y" : "ies"}.`, "info");
     },
   });

@@ -34,3 +34,14 @@ roll back ([ROLLBACK.md](ROLLBACK.md)). The bridge pins
 `ALLSEARCH_OUTPUT_MODE=full`, because it formats full payloads itself. Do not
 enable the extension and the native MCP server together: both can search, and
 the model may call both.
+
+## Legacy bridge lifecycle
+
+The old extension starts a separate stdio server in full mode for each tool call.
+It shares a per-turn output allowance, but provider caches, circuit state and
+session counters reset between calls. Use native MCP for persistent sessions.
+Artifacts live under the user's AllSearch state directory in pi-artifacts.
+The extension removes its own marked artifacts on shutdown. At startup it checks
+for abandoned directories older than 24 hours and skips live owners, unmarked
+directories and directories containing unexpected files. Review any old files
+left by earlier releases manually.

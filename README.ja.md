@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/Windrunner20/allsearch/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/Windrunner20/allsearch/tests.yml?branch=main&style=flat-square&label=tests" alt="Tests status"></a>
-  <a href="https://github.com/Windrunner20/allsearch/releases/tag/v0.3.1"><img src="https://img.shields.io/badge/release-v0.3.1-0891b2?style=flat-square" alt="Release v0.3.1"></a>
+  <a href="https://github.com/Windrunner20/allsearch/releases/tag/v0.3.2"><img src="https://img.shields.io/badge/release-v0.3.2-0891b2?style=flat-square" alt="Release v0.3.2"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-0f766e?style=flat-square" alt="Python 3.11, 3.12, 3.13"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/MCP_SDK-1.26.0-155e75?style=flat-square" alt="MCP Python SDK 1.26.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Windrunner20/allsearch?style=flat-square" alt="MIT License"></a>
@@ -37,6 +37,8 @@
 AllSearch は、最新の内蔵検索グラウンディングとの同一課題ブラインド比較と、リポジトリ内でオフライン再計算可能な 39+9 問のベンチマークスイート（[`benchmarks/`](benchmarks/README.md)・[`docs/REPORT-0.3.md`](docs/REPORT-0.3.md)）を備えています。
 
 ### 1. 3 方式ブラインド比較（高難度エンジニアリング調査 5 課題・100 点満点）
+
+> 5 課題の比較は過去の集計で、全採点記録はありません。別の 39+9 課題はオフラインで再集計できます。3 回の候補コミットは異なります。
 
 同一の 5 つの実務調査課題（① HN + V2EX における SQLite 本番高並行書き込みへの反論・障害事例、② Python 3.13/3.14 free-threaded PEP 703/779 公式ステータスと C 拡張互換性、③ macOS での OrbStack vs Docker Desktop のメモリ解放・ファイル I/O・企業 VPN 既知不具合、④ MCP Python SDK Streamable HTTP 切断時エラーと GitHub Issue/PR 追跡、⑤ ログイン制限のある中国語圏 SNS 上の開発ツール比較と未検証範囲の明示）を 3 構成で実行。システム名を伏せた状態で独立した審査 LLM が 4 軸（各 `0–5` 点、1 問 `20` 点、計 `100` 点）で採点し、引用 URL への実 HTTP アクセス検証を行いました。
 
@@ -69,9 +71,9 @@ AllSearch は、最新の内蔵検索グラウンディングとの同一課題�
 
 ```bash
 # 推奨：uv または pipx で独立した CLI としてインストール
-uv tool install git+https://github.com/Windrunner20/allsearch@v0.3.1
+uv tool install git+https://github.com/Windrunner20/allsearch@v0.3.2
 # または
-pipx install git+https://github.com/Windrunner20/allsearch@v0.3.1
+pipx install git+https://github.com/Windrunner20/allsearch@v0.3.2
 ```
 
 <details>
@@ -115,7 +117,7 @@ allsearch --version
 allsearch check
 ```
 
-成功時の出力：`allsearch --version` が `allsearch 0.3.1` を表示し、`allsearch check` が解決済みの設定 JSON を出力します（シークレット文字列は一切表示されず、`"api_key": true` と表示されます）。
+成功時の出力：`allsearch --version` が `allsearch 0.3.2` を表示し、`allsearch check` が解決済みの設定 JSON を出力します（シークレット文字列は一切表示されず、`"api_key": true` と表示されます）。
 
 ### 4. MCP クライアントへの接続
 
@@ -184,6 +186,12 @@ ALLSEARCH_HTTP_TOKENS_FILE=./tokens allsearch --transport streamable-http --host
 - クライアントは `Authorization: Bearer <token>` を送信。認証不要の `GET /healthz` は機密情報を含まない `{"status": "ok"}` のみを返します。
 - プリンシパル単位のレート制限（デフォルト `120 回/分`、バースト `30`）、リクエストサイズ上限（`1 MB`）、所有者ごとに隔離された `result_id` ストレージを備えています。
 - コンテナ構成は [`Dockerfile`](Dockerfile) と [`deploy/docker-compose.yml`](deploy/docker-compose.yml) を参照してください。
+
+### 保存と運用
+
+`ALLSEARCH_RECORD_DIR` には専用の非公開ディレクトリを使用してください。既存の権限は変更しません。一般的なキーをマスクしますが、検索語と本文には機密情報が残る可能性があります。検索語や URL はプロバイダーに送られます。平文の記録は既定で 1 時間後に期限切れとなり、稼働中に削除されます。旧ファイルは別途確認してください。`ALLSEARCH_OUTPUT_MODE=full` でサーバーの保存とページングを無効化できます。旧 Pi ブリッジは別途保存します。
+
+`data.items_truncated` の場合は results、comments、threads の一つを選び、0 起点の `item_index` と `next_offset` で `data.content` を読みます。バイト制限は JSON テキスト単位です。[運用手順](deploy/README.md) も確認してください。
 
 ## セキュリティ・制限事項・テスト
 

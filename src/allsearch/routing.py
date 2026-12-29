@@ -34,10 +34,18 @@ COMPARE_RE = re.compile(
 
 VERTICAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("security", re.compile(r"\bCVE-\d{4}-\d+\b", re.I)),
-    ("academic", re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Z0-9]+|PMID[:\s]?\d+|arXiv:\d{4}\.\d+)\b", re.I)),
+    (
+        "academic",
+        re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Z0-9]+|PMID[:\s]?\d+|arXiv:\d{4}\.\d+)\b", re.I),
+    ),
     ("finance", re.compile(r"\b(\$[A-Z]{1,5}|NYSE:|NASDAQ:|ticker)\b")),
     ("legal", re.compile(r"\b(\d+\s+U\.?S\.?C\.?|v\.\s+[A-Z]|\bcase\b|\bcourt\b)\b", re.I)),
-    ("code", re.compile(r"\b(npm|pypi|crates\.io|github\.com/[\w.-]+/[\w.-]+|pip install|go module)\b", re.I)),
+    (
+        "code",
+        re.compile(
+            r"\b(npm|pypi|crates\.io|github\.com/[\w.-]+/[\w.-]+|pip install|go module)\b", re.I
+        ),
+    ),
     ("travel", re.compile(r"\b([A-Z]{3}\s*[-–]\s*[A-Z]{3}|flight\s+\w+\d+|IATA)\b", re.I)),
     ("health", re.compile(r"\b(clinical trial|FDA|ICD-10|symptom|dosage)\b", re.I)),
     ("ip", re.compile(r"\b(patent|USPTO|trademark)\b", re.I)),
@@ -83,7 +91,9 @@ class ExecutionPlan:
     scrape_budget: int
 
 
-def classify_query(request: SearchRequest, allowed_verticals: tuple[str, ...] | list[str]) -> QuerySignals:
+def classify_query(
+    request: SearchRequest, allowed_verticals: tuple[str, ...] | list[str]
+) -> QuerySignals:
     q = request.query
     # Site names are not topic words: "Hacker News" is not a recency signal.
     topic_text = strip_site_names(q)
@@ -227,7 +237,9 @@ def build_execution_plan(
         if signals.verticals:
             add_anysearch(1, "deep_vertical")
         scrape_after = available.get("firecrawl", False)
-        scrape_budget = min(config.firecrawl.max_pages, max(config.reliability.auto_scrape_top_n, 3))
+        scrape_budget = min(
+            config.firecrawl.max_pages, max(config.reliability.auto_scrape_top_n, 3)
+        )
         reasons.append("depth_deep")
 
     if signals.recency:

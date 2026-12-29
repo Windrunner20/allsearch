@@ -5,6 +5,9 @@ services:
     build: ..
     env_file: ../.env
     environment:
+      ALLSEARCH_TRANSPORT: streamable-http
+      ALLSEARCH_MCP_HOST: 0.0.0.0
+      ALLSEARCH_MCP_PORT: "8000"
       ALLSEARCH_HTTP_TOKENS_FILE: /run/secrets/allsearch_tokens
       # Set to the public host name(s) clients use, to enable Host-header checks.
       # ALLSEARCH_HTTP_ALLOWED_HOSTS: search.example.com

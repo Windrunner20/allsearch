@@ -10,7 +10,9 @@ def test_merge_dedupes_and_keeps_provenance():
         query="q",
         answer="ans",
         results=[
-            ProviderResultItem(title="A", url="https://example.com/a?utm_source=x", snippet="s", provider="xai"),
+            ProviderResultItem(
+                title="A", url="https://example.com/a?utm_source=x", snippet="s", provider="xai"
+            ),
             ProviderResultItem(title="B", url="https://example.org/b", snippet="s", provider="xai"),
         ],
         citations=[
@@ -28,14 +30,18 @@ def test_merge_dedupes_and_keeps_provenance():
                 snippet="richer snippet content",
                 provider="tavily",
             ),
-            ProviderResultItem(title="C", url="https://news.example.net/c", snippet="n", provider="tavily"),
+            ProviderResultItem(
+                title="C", url="https://news.example.net/c", snippet="n", provider="tavily"
+            ),
         ],
         citations=[
             {"title": "A better", "url": "https://example.com/a"},
             {"title": "C", "url": "https://news.example.net/c"},
         ],
     )
-    results, citations, evidence = merge_provider_results([xai, tavily], max_results=5, primary_provider="xai")
+    results, citations, evidence = merge_provider_results(
+        [xai, tavily], max_results=5, primary_provider="xai"
+    )
     urls = [r.url for r in results]
     assert "https://example.com/a" in urls or any("example.com/a" in u for u in urls)
     matched = next(r for r in results if "example.com/a" in r.url)

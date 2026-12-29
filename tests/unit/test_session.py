@@ -19,7 +19,9 @@ def test_search_key_ignores_case_and_whitespace_but_not_parameters():
 
 
 def test_fetch_key_canonicalizes_tracking_parameters():
-    assert fetch_key("https://e.com/a?utm_source=x", None, 100) == fetch_key("https://e.com/a", None, 100)
+    assert fetch_key("https://e.com/a?utm_source=x", None, 100) == fetch_key(
+        "https://e.com/a", None, 100
+    )
 
 
 def test_stale_counter_and_advice():
@@ -65,7 +67,7 @@ def test_sessions_are_isolated_and_bounded():
     a = reg.get("a")
     reg.observe(a, "search", urls=["https://x.com/"])
     b = reg.get("b")
-    assert b.urls == set()
+    assert not b.urls
     reg.get("c")
     assert "a" not in reg._sessions
 

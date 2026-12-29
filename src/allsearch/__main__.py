@@ -1,9 +1,9 @@
 """CLI and MCP transport entry point.
 
-    allsearch                          stdio (default)
-    allsearch --transport streamable-http --host 0.0.0.0 --port 8000
-    allsearch hash-token <principal>   print a new HTTP token and its tokens-file line
-    allsearch check                    print resolved configuration (no secrets)
+allsearch                          stdio (default)
+allsearch --transport streamable-http --host 0.0.0.0 --port 8000
+allsearch hash-token <principal>   print a new HTTP token and its tokens-file line
+allsearch check                    print resolved configuration (no secrets)
 """
 
 from __future__ import annotations
@@ -61,11 +61,15 @@ def _configure_logging(level_name: str) -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         stream=sys.stderr,
     )
-    if level > logging.DEBUG:
-        # One INFO line per JSON-RPC request is noise for stdio hosts.
-        logging.getLogger("mcp.server.lowlevel.server").setLevel(logging.WARNING)
-        logging.getLogger("mcp.server.streamable_http_manager").setLevel(logging.WARNING)
-        logging.getLogger("httpx").setLevel(logging.WARNING)
+    # HTTP request lines and protocol debug frames may contain query strings.
+    for name in (
+        "httpx",
+        "httpcore",
+        "mcp",
+        "mcp.server.lowlevel.server",
+        "mcp.server.streamable_http_manager",
+    ):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def main(argv: list[str] | None = None) -> None:

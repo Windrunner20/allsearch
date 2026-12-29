@@ -9,6 +9,7 @@ JSON-Schema validation FastMCP derives from the signatures below.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -27,12 +28,14 @@ from allsearch.compact import (
     build_search_summary,
     dumps,
     project_record,
+    size_of,
 )
 from allsearch.config import AllSearchConfig, load_config
+from allsearch.errors import sanitize
 from allsearch.http_security import PRINCIPAL_STATE_KEY, is_loopback_host
 from allsearch.models import FetchRequest, SearchRequest
 from allsearch.orchestrator import Orchestrator
-from allsearch.records import LOCAL_OWNER, RecordStore
+from allsearch.records import LOCAL_OWNER, RecordStore, RecordTooLarge
 from allsearch.session import SessionLimits, SessionRegistry, advice, fetch_key, search_key
 
 logger = logging.getLogger("allsearch.server")
@@ -88,8 +91,12 @@ def _result(payload: dict[str, Any], *, is_error: bool = False) -> CallToolResul
 
 
 def _urls_of(full: dict[str, Any]) -> list[str]:
-    urls = [str(item.get("url") or "") for item in full.get("results") or [] if isinstance(item, dict)]
-    urls += [str(item.get("url") or "") for item in full.get("citations") or [] if isinstance(item, dict)]
+    urls = [
+        str(item.get("url") or "") for item in full.get("results") or [] if isinstance(item, dict)
+    ]
+    urls += [
+        str(item.get("url") or "") for item in full.get("citations") or [] if isinstance(item, dict)
+    ]
     return [url for url in urls if url]
 
 
@@ -123,6 +130,7 @@ def build_mcp(config: AllSearchConfig | None = None) -> tuple[Orchestrator, Fast
             ttl_seconds=cfg.record_ttl_seconds,
             max_entries=cfg.record_max_entries,
             max_bytes=cfg.record_max_bytes,
+            max_bytes_per_owner=cfg.record_max_bytes_per_owner,
             max_entries_per_owner=cfg.record_max_entries_per_owner,
         )
         if compact
@@ -137,11 +145,23 @@ def build_mcp(config: AllSearchConfig | None = None) -> tuple[Orchestrator, Fast
         )
     )
 
+    async def prune(store: RecordStore) -> None:
+        while True:
+            try:
+                await asyncio.to_thread(store.cleanup)
+            except OSError:
+                logger.warning("Could not expire result records")
+            await asyncio.sleep(min(cfg.record_ttl_seconds, 300))
+
     @asynccontextmanager
     async def lifespan(_server: FastMCP) -> AsyncIterator[None]:
+        cleanup = asyncio.create_task(prune(records)) if records else None
         try:
             yield
         finally:
+            if cleanup:
+                cleanup.cancel()
+                await asyncio.gather(cleanup, return_exceptions=True)
             await orchestrator.aclose()
 
     transport_security = None
@@ -166,8 +186,33 @@ def build_mcp(config: AllSearchConfig | None = None) -> tuple[Orchestrator, Fast
         stateless_http=cfg.mcp_stateless_http,
         lifespan=lifespan,
         transport_security=transport_security,
-        log_level=cfg.log_level if cfg.log_level in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"} else "INFO",  # type: ignore[arg-type]
+        log_level=cfg.log_level
+        if cfg.log_level in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+        else "INFO",  # type: ignore[arg-type]
     )
+
+    async def save(kind: str, full: dict[str, Any], owner: str) -> str:
+        if records is None:
+            raise RuntimeError("record store disabled")
+        try:
+            return await asyncio.to_thread(records.put, kind, full, owner=owner)
+        except RecordTooLarge as exc:
+            raise ToolError("record_too_large: reduce the requested result size") from exc
+        except OSError as exc:
+            raise ToolError("record_write_failed") from exc
+
+    def with_session(payload: dict[str, Any], block: dict[str, Any], cap: int) -> CallToolResult:
+        # Data and its cursor take priority over optional session diagnostics.
+        for info in (
+            block,
+            {k: v for k, v in block.items() if k != "advice"},
+            {"repeat": block.get("repeat", False)},
+            {},
+        ):
+            result = {**payload, "session": info} if info else payload
+            if size_of(result) <= cap:
+                return _result(result, is_error=payload.get("status") == "error")
+        raise ToolError("output budget too small")
 
     def budget_error(kind: str, limit: int) -> CallToolResult:
         return _result(
@@ -179,7 +224,8 @@ def build_mcp(config: AllSearchConfig | None = None) -> tuple[Orchestrator, Fast
                         "provider": "allsearch",
                         "code": "session_budget_exhausted",
                         "message": (
-                            f"{limit} {kind} calls in the last {cfg.session_window_seconds}s for this "
+                            f"{limit} {kind} calls in the last "
+                            f"{cfg.session_window_seconds}s for this "
                             "session. Answer with the evidence already found."
                         ),
                         "retryable": True,
@@ -191,9 +237,18 @@ def build_mcp(config: AllSearchConfig | None = None) -> tuple[Orchestrator, Fast
 
     @mcp.tool(title="Web search", annotations=_READ_ONLY)
     async def search(
-        query: Annotated[str, Field(min_length=1, max_length=2000, description="What to find. Name a site (e.g. V2EX, Hacker News) to restrict to it.")],
+        query: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=2000,
+                description="What to find. Name a site (e.g. V2EX, Hacker News) to restrict to it.",
+            ),
+        ],
         mode: SearchMode = "auto",
-        depth: Annotated[SearchDepth, Field(description="fast < balanced < verify < deep in cost and coverage")] = "balanced",
+        depth: Annotated[
+            SearchDepth, Field(description="fast < balanced < verify < deep in cost and coverage")
+        ] = "balanced",
         max_results: Annotated[int, Field(ge=1, le=20)] = 8,
         include_domains: str | list[str] | None = None,
         exclude_domains: str | list[str] | None = None,
@@ -201,7 +256,9 @@ def build_mcp(config: AllSearchConfig | None = None) -> tuple[Orchestrator, Fast
         fresh: Annotated[bool, Field(description="Bypass caches and repeat detection")] = False,
         ctx: Context | None = None,
     ) -> Output:
-        """Search the public web. Returns citations, a coverage check against what the query asked for (site, comments, recency, cross-language), forum threads read through their APIs, and a result_id for read_result."""
+        """Search the public web. Returns citations, a coverage check against what the query
+        asked for (site, comments, recency, cross-language), forum threads read through their
+        APIs, and a result_id for read_result."""
         owner, session_key = _caller(ctx)
         state = sessions.get(session_key)
         req = SearchRequest(
@@ -217,41 +274,64 @@ def build_mcp(config: AllSearchConfig | None = None) -> tuple[Orchestrator, Fast
         key = search_key(req.model_dump())
         if records is not None and not fresh:
             previous = sessions.previous(state, "searches", key)
-            stored = records.get(previous.result_id, owner=owner) if previous else None
+            stored = (
+                await asyncio.to_thread(records.get, previous.result_id, owner=owner)
+                if previous
+                else None
+            )
             if previous is not None and stored is not None:
                 full = stored["response"]
                 block = sessions.observe(state, "search", urls=_urls_of(full), repeat=True)
                 block["advice"] = advice(block, repeat_of=previous.result_id)
-                sessions.remember(state, "searches", key, previous.result_id)
                 full = {**full, "session": block}
-                return _result(build_search_summary(full, previous.result_id, max_bytes=cfg.compact_max_bytes))
+                return _result(
+                    build_search_summary(full, previous.result_id, max_bytes=cfg.compact_max_bytes)
+                )
         limit = sessions.over_budget(state, "search")
         if limit is not None:
             return budget_error("search", limit)
         sessions.charge(state, "search")
+        state.searches.pop(key, None)
         result = await orchestrator.search(req)
-        full = result.model_dump()
+        full = sanitize(result.model_dump())
         if records is None:
             # 0.2 full mode: payload unchanged, status carried in the body only.
             return _result(full)
-        result_id = records.put("search", full, owner=owner)
-        sessions.remember(state, "searches", key, result_id)
-        block = sessions.observe(state, "search", urls=_urls_of(full), content_urls=_read_urls(full))
+        result_id = await save("search", full, owner)
+        if result.status == "ok":
+            sessions.remember(
+                state,
+                "searches",
+                key,
+                result_id,
+                ttl=result.cache.ttl_seconds - result.cache.age_seconds,
+            )
+        block = sessions.observe(
+            state, "search", urls=_urls_of(full), content_urls=_read_urls(full)
+        )
         hint = advice(block)
         if hint:
             block["advice"] = hint
-        summary = build_search_summary({**full, "session": block}, result_id, max_bytes=cfg.compact_max_bytes)
+        summary = build_search_summary(
+            {**full, "session": block}, result_id, max_bytes=cfg.compact_max_bytes
+        )
         return _result(summary, is_error=full.get("status") == "error")
 
     @mcp.tool(title="Read a URL", annotations=_READ_ONLY)
     async def fetch(
-        url: Annotated[str, Field(min_length=1, max_length=4096, description="Absolute http(s) URL")],
-        focus: Annotated[str | None, Field(description="Optional words used to rank forum comments")] = None,
+        url: Annotated[
+            str, Field(min_length=1, max_length=4096, description="Absolute http(s) URL")
+        ],
+        focus: Annotated[
+            str | None, Field(description="Optional words used to rank forum comments")
+        ] = None,
         max_chars: Annotated[int, Field(ge=100, le=200_000)] = 30_000,
         fresh: bool = False,
         ctx: Context | None = None,
     ) -> Output:
-        """Read one known URL. Hacker News, V2EX and Stack Exchange threads are read through their public APIs with comment ids, authors, timestamps and replies; other pages through Firecrawl. Login walls, captchas and paywalls are reported, never bypassed."""
+        """Read one known URL. Hacker News, V2EX and Stack Exchange threads are read through
+        their public APIs with comment ids, authors, timestamps and replies; other pages
+        through Firecrawl. Login walls, captchas and paywalls are reported, never bypassed."""
         owner, session_key = _caller(ctx)
         state = sessions.get(session_key)
         req = FetchRequest(
@@ -263,25 +343,37 @@ def build_mcp(config: AllSearchConfig | None = None) -> tuple[Orchestrator, Fast
         key = fetch_key(req.url, req.focus, req.max_chars)
         if records is not None and not fresh:
             previous = sessions.previous(state, "fetches", key)
-            stored = records.get(previous.result_id, owner=owner) if previous else None
+            stored = (
+                await asyncio.to_thread(records.get, previous.result_id, owner=owner)
+                if previous
+                else None
+            )
             if previous is not None and stored is not None:
                 full = stored["response"]
                 block = sessions.observe(state, "fetch", repeat=True)
                 block["advice"] = advice(block, repeat_of=previous.result_id)
-                sessions.remember(state, "fetches", key, previous.result_id)
-                summary = build_fetch_summary(full, previous.result_id, max_bytes=cfg.compact_max_bytes)
-                summary["session"] = block
-                return _result(summary)
+                summary = build_fetch_summary(
+                    full, previous.result_id, max_bytes=cfg.compact_max_bytes
+                )
+                return with_session(summary, block, cfg.compact_max_bytes)
         limit = sessions.over_budget(state, "fetch")
         if limit is not None:
             return budget_error("fetch", limit)
         sessions.charge(state, "fetch")
+        state.fetches.pop(key, None)
         result = await orchestrator.fetch(req)
-        full = result.model_dump()
+        full = sanitize(result.model_dump())
         if records is None:
             return _result(full)
-        result_id = records.put("fetch", full, owner=owner)
-        sessions.remember(state, "fetches", key, result_id)
+        result_id = await save("fetch", full, owner)
+        if result.status == "ok":
+            sessions.remember(
+                state,
+                "fetches",
+                key,
+                result_id,
+                ttl=result.cache.ttl_seconds - result.cache.age_seconds,
+            )
         read_ok = bool(full.get("content")) or bool((full.get("thread") or {}).get("comments"))
         block = sessions.observe(
             state,
@@ -293,14 +385,14 @@ def build_mcp(config: AllSearchConfig | None = None) -> tuple[Orchestrator, Fast
         if hint:
             block["advice"] = hint
         summary = build_fetch_summary(full, result_id, max_bytes=cfg.compact_max_bytes - 400)
-        summary["session"] = block
-        return _result(summary, is_error=full.get("status") == "error")
+        return with_session(summary, block, cfg.compact_max_bytes)
 
     @mcp.tool(title="Provider health", annotations=_LOCAL_READ)
     async def health(probe: bool = False) -> Output:
-        """Provider configuration, circuit-breaker state and cache counters. probe=true runs bounded cached probes."""
+        """Provider configuration, circuit-breaker state and cache counters. probe=true runs
+        bounded cached probes."""
         result = await orchestrator.health(probe=probe)
-        return _result(result.model_dump())
+        return _result(sanitize(result.model_dump()))
 
     if records is not None:
 
@@ -308,19 +400,33 @@ def build_mcp(config: AllSearchConfig | None = None) -> tuple[Orchestrator, Fast
         async def read_result(
             result_id: Annotated[str, Field(min_length=16, max_length=32, pattern="^[0-9a-f]+$")],
             fields: str | list[str] | None = None,
+            item_index: Annotated[
+                int | None,
+                Field(
+                    ge=0,
+                    description="Index in results, comments or threads. Read text in data.content.",
+                ),
+            ] = None,
             offset: Annotated[int, Field(ge=0)] = 0,
-            limit: Annotated[int, Field(ge=1, le=200_000, description="Characters for answer/content, items for lists")] = 20,
+            limit: Annotated[
+                int,
+                Field(
+                    ge=1, le=200_000, description="Characters for answer/content, items for lists"
+                ),
+            ] = 20,
             max_bytes: Annotated[int, Field(ge=512, le=READ_MAX_BYTES)] = READ_DEFAULT_BYTES,
             ctx: Context | None = None,
         ) -> Output:
             """Page through a stored search or fetch result without calling any provider.
 
-            Search fields: answer, results, citations, coverage, threads, comments, errors, warnings, route, evidence, cache.
+            Search fields: answer, results, citations, coverage, threads, comments, errors,
+            warnings, route, evidence, cache.
             Fetch fields: content, comments, thread, title, metadata, errors, warnings, route.
-            offset/limit count characters for answer/content and items for lists; follow next_offset.
+            offset/limit count characters for answer/content and items for lists; follow
+            next_offset.
             """
             owner, session_key = _caller(ctx)
-            record = records.get(result_id, owner=owner)
+            record = await asyncio.to_thread(records.get, result_id, owner=owner)
             if record is None:
                 raise ToolError("unknown or expired result_id")
             selected = _ensure_list(fields)
@@ -328,27 +434,42 @@ def build_mcp(config: AllSearchConfig | None = None) -> tuple[Orchestrator, Fast
                 page = project_record(
                     record,
                     fields=selected,
+                    item_index=item_index,
                     offset=max(0, int(offset)),
                     limit=max(1, int(limit)),
-                    max_bytes=max(512, min(int(max_bytes), READ_MAX_BYTES)) - 200,
+                    max_bytes=max(512, min(int(max_bytes), READ_MAX_BYTES) - 240),
                 )
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
             state = sessions.get(session_key)
-            seen = sessions.note_read(state, dumps([result_id, page["fields"], page["offset"], page.get("next_offset")]))
+            seen = sessions.note_read(
+                state,
+                dumps(
+                    [
+                        result_id,
+                        selected,
+                        item_index,
+                        page["fields"],
+                        page["offset"],
+                        page.get("next_offset"),
+                    ]
+                ),
+            )
             # A page not read before is progress: the agent is reading stored
             # evidence. Re-reading the same page is not.
             block = sessions.observe(state, "read_result", repeat=seen > 1, progress=seen == 1)
             pages = sessions.note_read(state, f"pages:{result_id}")
             if seen > 1:
-                block["advice"] = f"This page was already returned {seen - 1} time(s) in this session."
+                block["advice"] = (
+                    f"This page was already returned {seen - 1} time(s) in this session."
+                )
             elif pages >= 4 and page.get("next_offset") is not None:
                 block["advice"] = (
                     f"{pages} pages of this result read. Matching items come first; "
-                    "later pages rarely add evidence. Answer now unless something specific is missing."
+                    "later pages rarely add evidence. Answer now "
+                    "unless something specific is missing."
                 )
-            page["session"] = block
-            return _result(page)
+            return with_session(page, block, min(max_bytes, READ_MAX_BYTES))
 
     return orchestrator, mcp
 

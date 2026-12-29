@@ -24,6 +24,18 @@ TRACKING_PARAMS = {
 }
 
 
+def resource_url(url: str) -> str:
+    """Keep path and query ordering, excluding only explicit campaign tags."""
+    raw = url.strip().split("#", 1)[0]
+    path, mark, query = raw.partition("?")
+    if not mark:
+        return raw
+    parts = [
+        part for part in query.split("&") if not part.partition("=")[0].lower().startswith("utm_")
+    ]
+    return path + ("?" + "&".join(parts) if parts else "")
+
+
 def canonicalize_url(url: str) -> str:
     """Normalize URL for dedupe without erasing material query parameters.
 
@@ -167,7 +179,13 @@ def host_is_internal(url: str) -> bool:
         return _is_blocked_ip(ipaddress.ip_address(host))
     except ValueError:
         pass
-    return "." not in host or host.rsplit(".", 1)[-1] in {"local", "internal", "lan", "home", "corp"}
+    return "." not in host or host.rsplit(".", 1)[-1] in {
+        "local",
+        "internal",
+        "lan",
+        "home",
+        "corp",
+    }
 
 
 def hostname_of(url: str) -> str:

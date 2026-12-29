@@ -3,7 +3,6 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-
 BRIDGE = Path(__file__).parents[2] / "integrations" / "pi" / "mcp_bridge.py"
 spec = importlib.util.spec_from_file_location("allsearch_pi_bridge", BRIDGE)
 assert spec and spec.loader
@@ -35,7 +34,12 @@ def test_search_digest_is_bounded_and_keeps_sources(tmp_path):
                 {"provider": "tavily", "operation": "search", "outcome": "ok", "reason": "verify"},
             ],
         },
-        "evidence": {"unique_urls": 20, "unique_domains": 3, "cross_provider_matches": 4, "pages_fetched": 2},
+        "evidence": {
+            "unique_urls": 20,
+            "unique_domains": 3,
+            "cross_provider_matches": 4,
+            "pages_fetched": 2,
+        },
         "warnings": [],
         "errors": [],
     }

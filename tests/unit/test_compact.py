@@ -18,7 +18,11 @@ from tests.conftest import FakeTavily, FakeXAI
 
 def _urls(count: int, width: int = 20) -> list[dict[str, str]]:
     return [
-        {"id": f"c{index}", "title": f"title {index}", "url": f"https://example.com/{index}/" + ("u" * width)}
+        {
+            "id": f"c{index}",
+            "title": f"title {index}",
+            "url": f"https://example.com/{index}/" + ("u" * width),
+        }
         for index in range(count)
     ]
 
@@ -41,9 +45,20 @@ def test_summary_keeps_every_citation_url_within_budget():
             }
         ],
         "citations": citations,
-        "errors": [{"provider": "tavily", "code": "transport_error", "message": "x" * 2000, "retryable": True}],
+        "errors": [
+            {
+                "provider": "tavily",
+                "code": "transport_error",
+                "message": "x" * 2000,
+                "retryable": True,
+            }
+        ],
         "warnings": ["warn"],
-        "route": {"stages": [{"provider": "xai", "operation": "search", "outcome": "ok", "reason": "primary"}]},
+        "route": {
+            "stages": [
+                {"provider": "xai", "operation": "search", "outcome": "ok", "reason": "primary"}
+            ]
+        },
         "evidence": {"unique_urls": 6, "unique_domains": 1},
         "cache": {"hit": False, "age_seconds": 0},
         "timing_ms": 10,
@@ -120,8 +135,12 @@ async def test_compact_search_reuses_process_cache_and_pages_citations(base_conf
                 content="FULL-PAGE",
                 provider="xai",
             ),
-            ProviderResultItem(title="Two", url="https://example.org/two", snippet="s", provider="xai"),
-            ProviderResultItem(title="Three", url="https://docs.example.com/three", snippet="s", provider="xai"),
+            ProviderResultItem(
+                title="Two", url="https://example.org/two", snippet="s", provider="xai"
+            ),
+            ProviderResultItem(
+                title="Three", url="https://docs.example.com/three", snippet="s", provider="xai"
+            ),
         ],
         citations=[
             {"title": "One", "url": "https://example.com/one"},
@@ -148,11 +167,23 @@ async def test_compact_search_reuses_process_cache_and_pages_citations(base_conf
         assert len(encoded.encode()) <= 8192
         assert first["citation_count"] == 3
         reader = next(tool for tool in mcp._tool_manager.list_tools() if tool.name == "read_result")
-        page = _sc(await reader.fn(result_id=first["result_id"], fields=["citations"], offset=0, limit=1, max_bytes=4096))
+        page = _sc(
+            await reader.fn(
+                result_id=first["result_id"],
+                fields=["citations"],
+                offset=0,
+                limit=1,
+                max_bytes=4096,
+            )
+        )
         assert page["data"]["citations_total"] == 3
         assert len(page["data"]["citations"]) == 1
         assert page["next_offset"] == 1
-        answer = _sc(await reader.fn(result_id=first["result_id"], fields=["answer"], offset=0, limit=20, max_bytes=4096))
+        answer = _sc(
+            await reader.fn(
+                result_id=first["result_id"], fields=["answer"], offset=0, limit=20, max_bytes=4096
+            )
+        )
         assert answer["data"]["answer_chars"] == len(long_answer)
         assert len(answer["data"]["answer"]) <= 20
         assert len(xai.calls) == 1
@@ -179,7 +210,9 @@ def _sc(result):
 
 
 def test_native_mcp_config_is_separate_from_the_extension():
-    path = os.path.join(os.path.dirname(__file__), "..", "..", "integrations", "pi", "mcp.native.json")
+    path = os.path.join(
+        os.path.dirname(__file__), "..", "..", "integrations", "pi", "mcp.native.json"
+    )
     config = json.loads(open(path, encoding="utf-8").read())
     server = config["mcpServers"]["allsearch_native"]
     assert server["type"] == "stdio"
@@ -262,8 +295,12 @@ async def test_compact_record_redacts_secrets_and_keeps_error_codes(base_config,
         summary = _sc(result)
         assert summary["errors"][0]["code"] == "transport_error"
         assert secret not in json.dumps(summary, ensure_ascii=False)
-        stored = Path(tmp_path).read_text() if False else "\n".join(
-            path.read_text(encoding="utf-8") for path in Path(tmp_path).glob("*.json")
+        stored = (
+            Path(tmp_path).read_text()
+            if False
+            else "\n".join(
+                path.read_text(encoding="utf-8") for path in Path(tmp_path).glob("*.json")
+            )
         )
         assert secret not in stored
         assert "test-xai-key" not in stored

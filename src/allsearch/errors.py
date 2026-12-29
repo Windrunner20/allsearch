@@ -22,7 +22,9 @@ class ConfigError(AllSearchError):
 
 
 class AuthError(AllSearchError):
-    def __init__(self, message: str, *, provider: str | None = None, status_code: int | None = None) -> None:
+    def __init__(
+        self, message: str, *, provider: str | None = None, status_code: int | None = None
+    ) -> None:
         super().__init__(message, code="auth_error", retryable=False)
         self.provider = provider
         self.status_code = status_code
@@ -33,13 +35,17 @@ class TargetError(AllSearchError):
     (site not supported, target timed out, every engine failed). Not a
     provider health failure."""
 
-    def __init__(self, message: str, *, code: str = "target_unreadable", provider: str | None = None) -> None:
+    def __init__(
+        self, message: str, *, code: str = "target_unreadable", provider: str | None = None
+    ) -> None:
         super().__init__(message, code=code, retryable=False)
         self.provider = provider
 
 
 class TransportError(AllSearchError):
-    def __init__(self, message: str, *, retryable: bool = True, status_code: int | None = None) -> None:
+    def __init__(
+        self, message: str, *, retryable: bool = True, status_code: int | None = None
+    ) -> None:
         super().__init__(message, code="transport_error", retryable=retryable)
         self.status_code = status_code
 
@@ -105,12 +111,17 @@ def redact_text(value: str) -> str:
     # Bearer tokens / long keys
     import re
 
-    out = value
+    out = re.sub(r"(?i)(https?://)[^/\s?#@]+@", r"\1***@", value)
+    out = re.sub(
+        r"(?i)([?&](?:key|api_?key|access_token|token|signature|sig|x-amz-signature)=)[^&#\s]+",
+        r"\1***",
+        out,
+    )
     out = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+", r"\1***", out)
     out = re.sub(r"(?i)(api[_-]?key[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9._\-]{8,}", r"\1***", out)
     # Generic secret assignments: password / token / secret / authorization
     out = re.sub(
-        r"(?i)\b(password|token|secret|authorization)([\"']?\s*[:=]\s*[\"']?)[^\s,;\"']{4,}",
+        r"(?i)\b(password|token|secret|authorization)([\"']?\s*[:=]\s*[\"']?)[^\s,;&\"']{4,}",
         r"\1\2***",
         out,
     )
@@ -133,8 +144,8 @@ def to_public_error(
 ) -> PublicError:
     if isinstance(exc, AllSearchError):
         prov = provider
-        if hasattr(exc, "provider") and getattr(exc, "provider"):
-            prov = getattr(exc, "provider")
+        if hasattr(exc, "provider") and exc.provider:
+            prov = exc.provider
         return PublicError(
             provider=prov,
             code=exc.code,
@@ -147,3 +158,39 @@ def to_public_error(
         message=redact_text(str(exc) or exc.__class__.__name__),
         retryable=False,
     )
+
+
+_SECRET_FIELDS = frozenset(
+    {
+        "apikey",
+        "api_key",
+        "api-key",
+        "password",
+        "secret",
+        "client_secret",
+        "token",
+        "access_token",
+        "refresh_token",
+        "authorization",
+        "cookie",
+        "set-cookie",
+        "signature",
+        "x-api-key",
+    }
+)
+
+
+def sanitize(value: Any) -> Any:
+    """Copy JSON data, masking credentials without erasing token usage counters."""
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, dict):
+        return {
+            k: "***" if str(k).casefold() in _SECRET_FIELDS else sanitize(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, tuple):
+        return tuple(sanitize(v) for v in value)
+    if isinstance(value, list):
+        return [sanitize(v) for v in value]
+    return value

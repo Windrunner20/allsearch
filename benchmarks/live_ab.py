@@ -32,10 +32,14 @@ XAI_TICKS_PER_USD = 10_000_000_000  # xAI reports cost_in_usd_ticks; 1 USD = 1e1
 
 
 def _git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
-def _arm(name: str, src: Path, out: Path, args: argparse.Namespace, cases_path: Path) -> subprocess.Popen[str]:
+def _arm(
+    name: str, src: Path, out: Path, args: argparse.Namespace, cases_path: Path
+) -> subprocess.Popen[str]:
     from dotenv import dotenv_values
 
     env = dict(os.environ)
@@ -46,8 +50,21 @@ def _arm(name: str, src: Path, out: Path, args: argparse.Namespace, cases_path: 
     env["PYTHONPATH"] = os.pathsep.join([str(src), str(ROOT)])
     log = open(out.parent / f"{name}.log", "w", encoding="utf-8")  # noqa: SIM115 - closed by the OS on exit
     return subprocess.Popen(
-        [sys.executable, "-m", "benchmarks.live_worker", "--out", str(out), "--depth", args.depth,
-         "--cases", str(cases_path), "--ids", args.ids, "--concurrency", str(args.concurrency)],
+        [
+            sys.executable,
+            "-m",
+            "benchmarks.live_worker",
+            "--out",
+            str(out),
+            "--depth",
+            args.depth,
+            "--cases",
+            str(cases_path),
+            "--ids",
+            args.ids,
+            "--concurrency",
+            str(args.concurrency),
+        ],
         cwd=ROOT,
         env=env,
         stdout=log,
@@ -63,11 +80,16 @@ def score_dir(directory: Path, cases: list[dict[str, Any]]) -> dict[str, dict[st
         if not path.exists():
             continue
         observation = json.loads(path.read_text(encoding="utf-8"))
-        out[case["id"]] = {"observation": observation, "score": score_observation(case, observation)}
+        out[case["id"]] = {
+            "observation": observation,
+            "score": score_observation(case, observation),
+        }
     return out
 
 
-def summarize(arms: dict[str, dict[str, dict[str, Any]]], cases: list[dict[str, Any]]) -> dict[str, Any]:
+def summarize(
+    arms: dict[str, dict[str, dict[str, Any]]], cases: list[dict[str, Any]]
+) -> dict[str, Any]:
     summary: dict[str, Any] = {}
     for name, rows in arms.items():
         statuses: dict[str, int] = {}
@@ -107,7 +129,9 @@ def summarize(arms: dict[str, dict[str, dict[str, Any]]], cases: list[dict[str, 
                 continue
             sa, sb = ra["score"]["task"]["status"], rb["score"]["task"]["status"]
             if sa != sb:
-                changes.append({"id": case["id"], a: sa, b: sb, f"{b}_reasons": rb["score"]["task"]["reasons"]})
+                changes.append(
+                    {"id": case["id"], a: sa, b: sb, f"{b}_reasons": rb["score"]["task"]["reasons"]}
+                )
         summary["changes"] = changes
     return summary
 
@@ -115,22 +139,37 @@ def summarize(arms: dict[str, dict[str, dict[str, Any]]], cases: list[dict[str, 
 def render(summary: dict[str, Any], meta: dict[str, Any]) -> str:
     arms = [k for k in summary if k not in {"changes"}]
     lines = [f"# Live A/B ({meta['depth']}, {meta['started_at']})", ""]
-    lines += [f"- baseline: `{meta['baseline_ref']}` ({meta['baseline_sha'][:8]})", f"- candidate: working tree at `{meta['candidate_sha'][:8]}`" + (" + uncommitted changes" if meta["dirty"] else ""), f"- cases: {meta['cases_file']} ({meta['case_count']})", ""]
-    lines += ["| arm | pass | fail | timeout | blocked | other | Grok cost (reported) | median s | total s |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    lines += [
+        f"- baseline: `{meta['baseline_ref']}` ({meta['baseline_sha'][:8]})",
+        f"- candidate: working tree at `{meta['candidate_sha'][:8]}`"
+        + (" + uncommitted changes" if meta["dirty"] else ""),
+        f"- cases: {meta['cases_file']} ({meta['case_count']})",
+        "",
+    ]
+    lines += [
+        "| arm | pass | fail | timeout | blocked | other | "
+        "Grok cost (reported) | median s | total s |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
     for arm in arms:
         s = summary[arm]
         t = s["task"]
         other = sum(v for k, v in t.items() if k not in {"pass", "fail", "timeout", "blocked"})
         lines.append(
-            f"| {arm} | {t.get('pass', 0)} | {t.get('fail', 0)} | {t.get('timeout', 0)} | {t.get('blocked', 0)} | {other} | "
-            f"${s['xai_cost_usd_reported']} | {s['elapsed_ms_median'] / 1000:.1f} | {s['elapsed_ms_total'] / 1000:.0f} |"
+            f"| {arm} | {t.get('pass', 0)} | {t.get('fail', 0)} | "
+            f"{t.get('timeout', 0)} | {t.get('blocked', 0)} | {other} | "
+            f"${s['xai_cost_usd_reported']} | {s['elapsed_ms_median'] / 1000:.1f} | "
+            f"{s['elapsed_ms_total'] / 1000:.0f} |"
         )
     lines += ["", "## Calls", ""]
     for arm in arms:
         lines.append(f"- {arm}: " + ", ".join(f"{k} {v}" for k, v in summary[arm]["calls"].items()))
     lines += ["", "## Per-dimension", ""]
     dims = sorted({d for arm in arms for d in summary[arm]["dimensions"]})
-    lines += ["| dimension | " + " | ".join(arms) + " |", "| --- | " + " | ".join("---" for _ in arms) + " |"]
+    lines += [
+        "| dimension | " + " | ".join(arms) + " |",
+        "| --- | " + " | ".join("---" for _ in arms) + " |",
+    ]
     for dim in dims:
         cells = []
         for arm in arms:
@@ -138,9 +177,18 @@ def render(summary: dict[str, Any], meta: dict[str, Any]) -> str:
             cells.append(", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
         lines.append(f"| {dim} | " + " | ".join(cells) + " |")
     if summary.get("changes"):
-        lines += ["", "## Cases whose task verdict changed", "", "| case | " + " | ".join(arms) + " | candidate reasons |", "| --- | --- | --- | --- |"]
+        lines += [
+            "",
+            "## Cases whose task verdict changed",
+            "",
+            "| case | " + " | ".join(arms) + " | candidate reasons |",
+            "| --- | --- | --- | --- |",
+        ]
         for row in summary["changes"]:
-            lines.append(f"| {row['id']} | {row[arms[0]]} | {row[arms[1]]} | {', '.join(row[f'{arms[1]}_reasons'])} |")
+            lines.append(
+                f"| {row['id']} | {row[arms[0]]} | {row[arms[1]]} | "
+                f"{', '.join(row[f'{arms[1]}_reasons'])} |"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -152,7 +200,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ids", default="")
     parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--out", type=Path, default=None)
-    parser.add_argument("--score-only", type=Path, default=None, help="re-score an existing run directory")
+    parser.add_argument(
+        "--score-only", type=Path, default=None, help="re-score an existing run directory"
+    )
     args = parser.parse_args(argv)
     cases = load_cases(args.cases)
     if args.ids:
@@ -173,7 +223,9 @@ def main(argv: list[str] | None = None) -> int:
             "baseline_sha": _git("rev-parse", args.baseline_ref),
             "candidate_sha": _git("rev-parse", "HEAD"),
             "dirty": bool(_git("status", "--porcelain", "--", "src")),
-            "cases_file": str(args.cases.relative_to(ROOT)) if args.cases.is_relative_to(ROOT) else str(args.cases),
+            "cases_file": str(args.cases.relative_to(ROOT))
+            if args.cases.is_relative_to(ROOT)
+            else str(args.cases),
             "case_count": len(cases),
             "grader": "v2",
         }
@@ -192,9 +244,15 @@ def main(argv: list[str] | None = None) -> int:
         meta["exit_codes"] = codes
         (out / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
-    arms = {name: score_dir(out / name, cases) for name in ("baseline", "candidate") if (out / name).exists()}
+    arms = {
+        name: score_dir(out / name, cases)
+        for name in ("baseline", "candidate")
+        if (out / name).exists()
+    }
     summary = summarize(arms, cases)
-    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     report = render(summary, meta)
     (out / "COMPARE.md").write_text(report, encoding="utf-8")
     print(report)

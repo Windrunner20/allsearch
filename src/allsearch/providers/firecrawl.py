@@ -46,9 +46,19 @@ class FirecrawlProvider:
         status = getattr(exc, "status_code", None)
         message = str(exc.message or "").lower()
         if status == 403 and "not support" in message:
-            return TargetError("Firecrawl does not support this site", code="site_not_supported", provider="firecrawl")
-        if status == 408 or (status == 500 and ("scrap" in message or "timed out" in message or "engine" in message)):
-            return TargetError(f"Firecrawl could not read this URL (HTTP {status})", code="target_unreadable", provider="firecrawl")
+            return TargetError(
+                "Firecrawl does not support this site",
+                code="site_not_supported",
+                provider="firecrawl",
+            )
+        if status == 408 or (
+            status == 500 and ("scrap" in message or "timed out" in message or "engine" in message)
+        ):
+            return TargetError(
+                f"Firecrawl could not read this URL (HTTP {status})",
+                code="target_unreadable",
+                provider="firecrawl",
+            )
         return None
 
     async def scrape(
@@ -94,7 +104,11 @@ class FirecrawlProvider:
                     raise
                 host = (urlparse(url).hostname or "").lower()
                 self._target_failures.append(host)
-                if self.health and len(self._target_failures) == 3 and len(set(self._target_failures)) == 3:
+                if (
+                    self.health
+                    and len(self._target_failures) == 3
+                    and len(set(self._target_failures)) == 3
+                ):
                     self.health.record_failure(self.name, target.code, retryable=True)
                 raise target from exc
             self._target_failures.clear()
@@ -107,9 +121,9 @@ class FirecrawlProvider:
                 import json
 
                 content = json.dumps(data["json"], ensure_ascii=False, indent=2)
-            metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
-            final_url = (
-                str(metadata.get("sourceURL") or metadata.get("url") or data.get("url") or url)
+            metadata = data["metadata"] if isinstance(data.get("metadata"), dict) else {}
+            final_url = str(
+                metadata.get("sourceURL") or metadata.get("url") or data.get("url") or url
             )
             title = str(metadata.get("title") or data.get("title") or "")
             if self.health:

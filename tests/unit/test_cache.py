@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from tests.conftest import FakeClock
 from allsearch.cache import MemoryCache
+from tests.conftest import FakeClock
 
 
 def test_ttl_expiry_and_deepcopy():

@@ -8,20 +8,16 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PI = Path.home() / ".npm-global" / "bin" / "pi"
-NODE_DIR = Path.home() / "allsearch-mcp-accept"
-PI_MCP = (
-    "/home/bowie/.npm-global/lib/node_modules/@agegr/pi-web/node_modules/@earendil-works/pi-mcp"
-)
-PI_TOOLS = (
-    "/home/bowie/.npm-global/lib/node_modules/@agegr/pi-web/node_modules/"
-    "@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.js"
-)
+PI = shutil.which("pi") or "pi"
+PI_ROOT = Path(PI).resolve().parents[1]
+PI_MCP = os.getenv("PI_MCP", str(PI_ROOT / "node_modules/@earendil-works/pi-mcp"))
+PI_TOOLS = os.getenv("PI_TOOLS", str(PI_ROOT / "dist/extensions/mcp/tools.js"))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -70,17 +66,20 @@ class Server(ThreadingHTTPServer):
 
 
 def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="allsearch-accept-") as tmp:
+        return run(Path(tmp))
+
+
+def run(work: Path) -> int:
     server = Server()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     port = server.server_address[1]
-    record_dir = NODE_DIR / "records"
-    if NODE_DIR.exists():
-        shutil.rmtree(NODE_DIR)
+    record_dir = work / "records"
     record_dir.mkdir(parents=True)
-    project = NODE_DIR / "project"
+    project = work / "project"
     (project / ".pi").mkdir(parents=True)
-    python = str(ROOT / ".venv" / "bin" / "python")
+    python = sys.executable
     config = {
         "mcpServers": {
             "allsearch_accept": {
@@ -121,8 +120,8 @@ def main() -> int:
         check=False,
     )
     node = r"""
-import { McpClient, StdioTransport } from %s;
-import { convertMcpResult } from %s;
+import { McpClient, StdioTransport } from MCP_MODULE;
+import { convertMcpResult } from TOOL_MODULE;
 
 const transport = () => new StdioTransport({
   command: process.env.ALLSEARCH_PYTHON,
@@ -147,7 +146,8 @@ const againStarted = Date.now();
 const again = await first.client.callTool("search", { query: "中文网站 最新新闻", depth: "fast" });
 const againMs = Date.now() - againStarted;
 const health = await first.client.callTool("health", { probe: false });
-const fetchResult = await first.client.callTool("fetch", { url: "https://example.com/a", max_chars: 20000 });
+const fetchResult = await first.client.callTool("fetch", {
+    url: "https://example.com/a", max_chars: 20000 });
 const resultId = search.structuredContent.result_id;
 const page = await first.client.callTool("read_result", {
   result_id: resultId, fields: ["citations"], offset: 0, limit: 2, max_bytes: 4096,
@@ -165,7 +165,8 @@ const rereadMs = Date.now() - rereadStarted;
 await second.client.close();
 
 function textOf(result) {
-  return (result.content || []).filter((block) => block.type === "text").map((block) => block.text).join("\n");
+  return (result.content || []).filter((block) => block.type === "text")
+    .map((block) => block.text).join("\n");
 }
 const converted = await convertMcpResult("allsearch_accept", "search", search);
 const modelText = textOf(converted);
@@ -185,14 +186,17 @@ const report = {
   contentBytes: Buffer.byteLength(textOf(search)),
   structuredBytes: Buffer.byteLength(JSON.stringify(search.structuredContent)),
   modelTextBytes: Buffer.byteLength(modelText),
-  modelHasStructuredDuplicate: modelText.includes(JSON.stringify(search.structuredContent)) && modelText.length > JSON.stringify(search.structuredContent).length + 20,
+  modelHasStructuredDuplicate: modelText.includes(JSON.stringify(search.structuredContent)) &&
+    modelText.length > JSON.stringify(search.structuredContent).length + 20,
   stdoutClean: true,
   stderrHasStdoutRpc: stderr.includes('"jsonrpc"'),
   pid,
   toolsOk: Boolean(resultId),
 };
 console.log(JSON.stringify(report));
-""" % (json.dumps(PI_MCP + "/dist/index.js"), json.dumps(PI_TOOLS))
+""".replace("MCP_MODULE", json.dumps(PI_MCP + "/dist/index.js")).replace(
+        "TOOL_MODULE", json.dumps(PI_TOOLS)
+    )
     node_env = env.copy()
     node_env["ALLSEARCH_PYTHON"] = python
     node_env["ALLSEARCH_ROOT"] = str(ROOT)
@@ -217,7 +221,6 @@ console.log(JSON.stringify(report));
         "mock_requests": server.requests,
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    shutil.rmtree(NODE_DIR, ignore_errors=True)
     server.shutdown()
     thread.join(timeout=5)
     server.server_close()

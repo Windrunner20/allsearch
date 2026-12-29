@@ -18,7 +18,9 @@ _KEY_COOLDOWN_SECONDS = 60.0
 class _KeyPool:
     """Round-robin key selector that parks keys temporarily on quota failures."""
 
-    def __init__(self, keys: tuple[str, ...], *, cooldown_seconds: float = _KEY_COOLDOWN_SECONDS) -> None:
+    def __init__(
+        self, keys: tuple[str, ...], *, cooldown_seconds: float = _KEY_COOLDOWN_SECONDS
+    ) -> None:
         self._keys = keys
         self._cooldown_seconds = cooldown_seconds
         self._index = 0
@@ -198,7 +200,9 @@ class TavilyProvider:
                             published_at=item.get("published_date") or item.get("published_at"),
                             source_type="news" if topic == "news" else "web",
                             provider=self.name,
-                            score=item.get("score") if isinstance(item.get("score"), (int, float)) else None,
+                            score=item.get("score")
+                            if isinstance(item.get("score"), (int, float))
+                            else None,
                         )
                     )
                     if item_url:

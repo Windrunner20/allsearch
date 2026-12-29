@@ -7,15 +7,16 @@ import math
 import re
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Literal
 
-from allsearch.cache import MemoryCache
+from allsearch.cache import MemoryCache, refreshing
 from allsearch.config import AllSearchConfig
 from allsearch.coverage import evaluate as evaluate_coverage
 from allsearch.coverage import unmet
 from allsearch.deadline import Deadline
 from allsearch.errors import (
     DeadlineExceededError,
+    TimeoutError_,
     UnsafeURLError,
     to_public_error,
 )
@@ -83,7 +84,9 @@ class _StageResult:
 
 
 _CITATION_MARKER = re.compile(r"\w+:\d+")
-_ANSWER_LINK = re.compile(r"\[([^\]]{1,200})\]\((https?://[^)\s]+)\)|(?<![(\[])(https?://[^\s<>\"'`)\]]+)")
+_ANSWER_LINK = re.compile(
+    r"\[([^\]]{1,200})\]\((https?://[^)\s]+)\)|(?<![(\[])(https?://[^\s<>\"'`)\]]+)"
+)
 
 
 def _answer_contexts(answer: str) -> dict[str, tuple[str, str]]:
@@ -248,7 +251,10 @@ def extractive_answer(threads: list[ThreadEvidence], limit: int = 3) -> str:
         text = " ".join(comment.text.split())
         if len(text) > 400:
             text = text[:399] + "…"
-        lines.append(f"- {comment.author} ({comment.created_at or 'undated'}) {comment.url}: \"{text}\" — in \"{thread.title}\"")
+        lines.append(
+            f"- {comment.author} ({comment.created_at or 'undated'}) "
+            f'{comment.url}: "{text}" — in "{thread.title}"'
+        )
     return "\n".join(lines)
 
 
@@ -271,18 +277,35 @@ def _next_steps(
         steps.append({"tool": "read_result", "fields": ["comments"], "why": why})
     for thread in threads:
         if thread.status == "found":
-            steps.append({"tool": "fetch", "url": thread.url, "why": f"comments not readable via API ({thread.error}); fetch reads the page if it is public"})
+            steps.append(
+                {
+                    "tool": "fetch",
+                    "url": thread.url,
+                    "why": f"comments not readable via API ({thread.error}); "
+                    "fetch reads the page if it is public",
+                }
+            )
     for req in unmet(coverage, "site"):
         site = next((r for r in intent.sites if r.site.name == req.target), None)
         if site is not None:
-            steps.append({
-                "tool": "search",
-                "query": intent.topic or intent.query,
-                "include_domains": list(site.domains),
-                "why": f"nothing from {site.site.name} yet; restrict the next search to it or report it as not found",
-            })
+            steps.append(
+                {
+                    "tool": "search",
+                    "query": intent.topic or intent.query,
+                    "include_domains": list(site.domains),
+                    "why": f"nothing from {site.site.name} yet; "
+                    "restrict the next search to it or report it as not found",
+                }
+            )
     if unmet(coverage, "recency"):
-        steps.append({"tool": "search", "query": intent.query, "why": "no dated result inside the window; try mode=news or report that none was found"})
+        steps.append(
+            {
+                "tool": "search",
+                "query": intent.query,
+                "why": "no dated result inside the window; try mode=news or "
+                "report that none was found",
+            }
+        )
     return steps[:4]
 
 
@@ -302,9 +325,12 @@ class Orchestrator:
         self.config = config
         self.transport = transport or HttpTransport(
             timeout_seconds=config.reliability.timeout_seconds,
+            max_concurrency=config.reliability.max_concurrency,
             max_response_bytes=config.reliability.max_response_bytes,
         )
-        self.cache = cache or MemoryCache(max_entries=config.cache.max_entries)
+        self.cache = cache or MemoryCache(
+            max_entries=config.cache.max_entries, max_bytes=config.cache.max_bytes
+        )
         self.health_registry = health or HealthRegistry(
             failure_threshold=config.reliability.circuit_failure_threshold,
             open_seconds=config.reliability.circuit_open_seconds,
@@ -316,7 +342,9 @@ class Orchestrator:
         self.anysearch = anysearch or AnySearchProvider(
             config.anysearch, self.transport, self.health_registry, self.cache
         )
-        self.firecrawl = firecrawl or FirecrawlProvider(config.firecrawl, self.transport, self.health_registry)
+        self.firecrawl = firecrawl or FirecrawlProvider(
+            config.firecrawl, self.transport, self.health_registry
+        )
         self.native: NativeSources | None = (
             NativeSources(
                 self.transport,
@@ -340,7 +368,7 @@ class Orchestrator:
     async def aclose(self) -> None:
         await self.transport.aclose()
 
-    def _check_url(self, url: str) -> str:
+    async def _check_url(self, url: str) -> str:
         """Reject non-public destinations before Firecrawl fetches them.
 
         Scheme, credentials, localhost and literal private IPs are always
@@ -349,7 +377,9 @@ class Orchestrator:
         the local resolver is not the one that will be used, and proxy fake-IP
         resolvers (198.18.0.0/15) would otherwise block ordinary public sites.
         """
-        return validate_public_http_url(url, resolve_dns=self.config.resolve_fetch_dns())
+        if self.config.resolve_fetch_dns():
+            return await asyncio.to_thread(validate_public_http_url, url, resolve_dns=True)
+        return validate_public_http_url(url, resolve_dns=False)
 
     def _search_cache_key(self, request: SearchRequest) -> str:
         payload = {
@@ -374,6 +404,13 @@ class Orchestrator:
         return self.cache.make_key("fetch", payload)
 
     async def search(self, request: SearchRequest) -> SearchResponse:
+        token = refreshing.set(request.fresh)
+        try:
+            return await self._search(request)
+        finally:
+            refreshing.reset(token)
+
+    async def _search(self, request: SearchRequest) -> SearchResponse:
         """Primary search, then evidence-driven supplements.
 
         1. Phase 0: Grok (restricted to the requested sites when the query names
@@ -405,7 +442,7 @@ class Orchestrator:
                 resp.cache = CacheMeta(
                     hit=True,
                     age_seconds=self.cache.age_seconds(key) or 0.0,
-                    ttl_seconds=self.config.cache.search_ttl_seconds,
+                    ttl_seconds=resp.cache.ttl_seconds,
                     namespace="search",
                 )
                 return resp
@@ -413,9 +450,12 @@ class Orchestrator:
         intent = analyze(request.query, include_domains=request.include_domains)
         available = {
             "xai": self.config.xai.configured() and self.health_registry.is_available("xai"),
-            "tavily": self.config.tavily.configured() and self.health_registry.is_available("tavily"),
-            "anysearch": self.config.anysearch.configured() and self.health_registry.is_available("anysearch"),
-            "firecrawl": self.config.firecrawl.configured() and self.health_registry.is_available("firecrawl"),
+            "tavily": self.config.tavily.configured()
+            and self.health_registry.is_available("tavily"),
+            "anysearch": self.config.anysearch.configured()
+            and self.health_registry.is_available("anysearch"),
+            "firecrawl": self.config.firecrawl.configured()
+            and self.health_registry.is_available("firecrawl"),
         }
         plan = build_execution_plan(request, self.config, provider_available=available)
         deadline = Deadline(plan.total_deadline_seconds)
@@ -429,7 +469,10 @@ class Orchestrator:
                         intent.comments
                         and intent.topic
                         and self.native is not None
-                        and all(req.site.reader and self.native.can_read(req.site.reader) for req in intent.sites)
+                        and all(
+                            req.site.reader and self.native.can_read(req.site.reader)
+                            for req in intent.sites
+                        )
                     ):
                         # The comment itself is found by reading the thread API;
                         # Grok only needs to locate the threads, which it does far
@@ -442,7 +485,7 @@ class Orchestrator:
         group0 = [s for s in plan.stages if s.parallel_group == 0]
         group1 = [s for s in plan.stages if s.parallel_group == 1]
         provider_outputs: dict[str, ProviderSearchResult] = {}
-        committed: set[tuple[str, str]] = set()
+        committed: set[tuple[str, str, str]] = set()
         rewrite: dict[str, str] = {}
 
         def commit(result: _StageResult) -> None:
@@ -484,7 +527,11 @@ class Orchestrator:
         async def run_stage(stage: ProviderStage) -> _StageResult:
             op_started = time.perf_counter()
             query = stage.query or request.query
-            include = stage.include_domains if stage.include_domains is not None else request.include_domains
+            include = (
+                stage.include_domains
+                if stage.include_domains is not None
+                else request.include_domains
+            )
             try:
                 if stage.provider == "xai":
                     result = await self.xai.search(
@@ -560,7 +607,9 @@ class Orchestrator:
                     error=ErrorItem(**pub.to_dict()),
                 )
 
-        async def run_phase(plan_stages: list[ProviderStage], extra: list[Any] | None = None) -> None:
+        async def run_phase(
+            plan_stages: list[ProviderStage], extra: list[Any] | None = None
+        ) -> None:
             """Run stages concurrently under the shared deadline.
 
             Completed results are committed in plan order; tasks cancelled by the
@@ -590,7 +639,7 @@ class Orchestrator:
             if phase_timed_out:
                 # Commit completed and skipped stages in plan order, not completion
                 # order, so partial timeout responses remain deterministic.
-                for stage, result in zip(plan_stages, collected):
+                for stage, result in zip(plan_stages, collected, strict=True):
                     if result is None:
                         mark_skipped_planned([stage], "deadline_exceeded")
                     else:
@@ -612,45 +661,57 @@ class Orchestrator:
             if available.get("xai") or self.config.allow_degraded_search
             else None
         )
-        cap = None
-        if plan.total_deadline_seconds >= MIN_BUDGET_FOR_PRIMARY_CAP:
-            cap = Deadline(min(deadline.remaining, plan.total_deadline_seconds * PRIMARY_SHARE))
-        primary_capped = False
-        if cap is None or deadline.expired:
-            await run_phase(group0)
-        elif group0:
-            tasks = [asyncio.ensure_future(run_stage(s)) for s in group0]
-            try:
-                async with cap.timeout:
-                    await asyncio.gather(*tasks)
-            except TimeoutError:
-                primary_capped = True
-            for stage, result in zip(group0, _collect_done(tasks)):
-                if result is not None:
+        try:
+            cap = None
+            if plan.total_deadline_seconds >= MIN_BUDGET_FOR_PRIMARY_CAP:
+                cap = Deadline(min(deadline.remaining, plan.total_deadline_seconds * PRIMARY_SHARE))
+            primary_capped = False
+            if cap is None or deadline.expired:
+                await run_phase(group0)
+            elif group0:
+                tasks = [asyncio.ensure_future(run_stage(s)) for s in group0]
+                try:
+                    async with cap.timeout:
+                        await asyncio.gather(*tasks)
+                except TimeoutError:
+                    primary_capped = True
+                for stage, result in zip(group0, _collect_done(tasks), strict=True):
+                    if result is not None:
+                        commit(result)
+                    else:
+                        stages.append(
+                            RouteStage(
+                                provider=stage.provider,
+                                operation=stage.operation,
+                                outcome="skipped",
+                                reason="primary_time_cap",
+                            )
+                        )
+                        committed.add((stage.provider, stage.operation, stage.reason))
+                if primary_capped:
+                    errors.append(
+                        ErrorItem(
+                            provider="xai",
+                            code="primary_timeout",
+                            message=f"primary search stopped after {cap.total_seconds:.0f}s "
+                            "to leave time for supplements",
+                            retryable=True,
+                        )
+                    )
+            if discovery is not None:
+                try:
+                    async with deadline.timeout:
+                        bundle = await discovery
+                except TimeoutError:
+                    bundle = []
+                    emit_deadline_error()
+                for result in bundle or []:
                     commit(result)
-                else:
-                    stages.append(
-                        RouteStage(provider=stage.provider, operation=stage.operation, outcome="skipped", reason="primary_time_cap")
-                    )
-                    committed.add((stage.provider, stage.operation, stage.reason))
-            if primary_capped:
-                errors.append(
-                    ErrorItem(
-                        provider="xai",
-                        code="primary_timeout",
-                        message=f"primary search stopped after {cap.total_seconds:.0f}s to leave time for supplements",
-                        retryable=True,
-                    )
-                )
-        if discovery is not None:
-            try:
-                async with deadline.timeout:
-                    bundle = await discovery
-            except TimeoutError:
-                bundle = []
-                emit_deadline_error()
-            for result in bundle or []:
-                commit(result)
+
+        finally:
+            if discovery is not None and not discovery.done():
+                discovery.cancel()
+                await asyncio.gather(discovery, return_exceptions=True)
 
         primary = provider_outputs.get("xai")
         if primary is not None:
@@ -660,7 +721,8 @@ class Orchestrator:
                     ErrorItem(
                         provider="xai",
                         code="primary_not_searched",
-                        message="the model answered without running web search; its answer was discarded",
+                        message="the model answered without running web search; "
+                        "its answer was discarded",
                         retryable=True,
                     )
                 )
@@ -672,7 +734,9 @@ class Orchestrator:
             # Do not start the next phase; keep partial results only. Group 0 was
             # already marked by run_phase; mark any un-run group-1 stages here.
             mark_skipped_planned(group1, "deadline_exceeded")
-            results, citations, evidence = self._merge_results(request, provider_outputs, None, intent)
+            results, citations, evidence = self._merge_results(
+                request, provider_outputs, None, intent
+            )
             return self._finalize(
                 request=request,
                 plan=plan,
@@ -708,7 +772,9 @@ class Orchestrator:
             recency=plan.signals.recency,
             vertical_expected=bool(plan.signals.verticals),
         )
-        pre_results, pre_citations, _ = self._merge_results(request, provider_outputs, sufficiency, intent)
+        pre_results, pre_citations, _ = self._merge_results(
+            request, provider_outputs, sufficiency, intent
+        )
         # Comments are met by reading threads, not by searching again, so they
         # do not count toward the decision to run search supplements.
         pre_coverage = evaluate_coverage(intent, pre_results, [c.url for c in pre_citations], [])
@@ -717,7 +783,12 @@ class Orchestrator:
                 "not_applicable"
                 if all(r.kind == "comments" for r in pre_coverage.requirements)
                 else "sufficient"
-                if all(r.satisfied for r in pre_coverage.requirements if r.kind != "comments")
+                if all(
+                    r.satisfied
+                    for r in pre_coverage.requirements
+                    if r.kind != "comments"
+                    and not (r.kind == "site" and len(intent.sites) >= 2 and not intent.all_sites)
+                )
                 else "insufficient"
             ),
             requirements=[r for r in pre_coverage.requirements if r.kind != "comments"],
@@ -726,7 +797,11 @@ class Orchestrator:
         # Phase 1: supplements. Targeted stages replace the general Tavily
         # supplement when the coverage check names what is missing.
         tavily_stage = next((s for s in group1 if s.provider == "tavily"), None)
-        targeted = self._targeted_stages(intent, request, pre_coverage, tavily_stage, rewrite) if tavily_stage else []
+        targeted = (
+            self._targeted_stages(intent, request, pre_coverage, tavily_stage, rewrite)
+            if tavily_stage
+            else []
+        )
         # When the query states requirements, the coverage check replaces the
         # 0.2 citation/domain-count rule: three HN threads are enough for
         # "find the HN thread" even though they share one domain.
@@ -765,21 +840,29 @@ class Orchestrator:
         await run_phase(runnable)
 
         degraded = primary is None and not primary_capped
-        results, citations, evidence = self._merge_results(request, provider_outputs, sufficiency, intent)
+        results, citations, evidence = self._merge_results(
+            request, provider_outputs, sufficiency, intent
+        )
 
         # Forum threads: read through public APIs, comments ranked by relevance.
         threads: list[ThreadEvidence] = []
         if not timed_out and not deadline.expired:
-            threads = await self._read_threads(intent, request, results, deadline, rewrite, stages, warnings)
+            threads = await self._read_threads(
+                intent, request, results, deadline, rewrite, stages, warnings
+            )
             if deadline.expired and not threads:
                 emit_deadline_error()
 
         # Optional Firecrawl after merge (final domain filter already applied above).
         pages_fetched = 0
         if not timed_out and plan.scrape_after_merge and not deadline.expired:
-            read_urls = {canonicalize_url(t.url) for t in threads if t.status in {"read", "comments_read"}}
+            read_urls = {
+                canonicalize_url(t.url) for t in threads if t.status in {"read", "comments_read"}
+            }
             candidates = [r for r in results if canonicalize_url(r.url) not in read_urls]
-            urls = select_urls_for_scrape(candidates, budget=plan.scrape_budget, prefer_domains=site_domains or None)
+            urls = select_urls_for_scrape(
+                candidates, budget=plan.scrape_budget, prefer_domains=site_domains or None
+            )
             if urls:
                 sem = asyncio.Semaphore(self.config.reliability.max_concurrency)
 
@@ -789,12 +872,12 @@ class Orchestrator:
                     # order and completed scrapes survive a phase timeout.
                     async with sem:
                         try:
-                            self._check_url(url)
+                            await self._check_url(url)
                             fr = await self.firecrawl.scrape(
                                 url, deadline_seconds=deadline.remaining
                             )
                             if fr.final_url:
-                                self._check_url(fr.final_url)
+                                await self._check_url(fr.final_url)
                             raw = fr.content or ""
                             content = raw[:AUTO_SCRAPE_MAX_CHARS]
                             truncated = len(raw) > AUTO_SCRAPE_MAX_CHARS
@@ -843,9 +926,7 @@ class Orchestrator:
                 def commit_scrape(result: _ScrapeResult) -> None:
                     stages.append(result.stage)
                     if result.content is not None:
-                        attach_fetched_content(
-                            results, result.url, result.content, result.title
-                        )
+                        attach_fetched_content(results, result.url, result.content, result.title)
                         nonlocal pages_fetched
                         pages_fetched += 1
                     if result.error is not None:
@@ -853,15 +934,15 @@ class Orchestrator:
                     if result.warnings:
                         warnings.extend(result.warnings)
 
-                tasks = [asyncio.ensure_future(scrape_one(u)) for u in urls]
+                scrape_tasks = [asyncio.ensure_future(scrape_one(u)) for u in urls]
                 try:
                     async with deadline.timeout:
-                        await asyncio.gather(*tasks)
+                        await asyncio.gather(*scrape_tasks)
                 except TimeoutError:
                     emit_deadline_error()
                 # Commit completed scrapes in URL plan order; record unfinished
                 # URLs as skipped/deadline_exceeded.
-                for result in _collect_done(tasks):
+                for result in _collect_done(scrape_tasks):
                     if result is None:
                         stages.append(
                             RouteStage(
@@ -939,18 +1020,29 @@ class Orchestrator:
                 pub = to_public_error(exc, provider="xai")
                 out.append(
                     _StageResult(
-                        stage=RouteStage(provider="xai", operation="rewrite", outcome="error", reason="cross_language", detail=pub.code),
+                        stage=RouteStage(
+                            provider="xai",
+                            operation="rewrite",
+                            outcome="error",
+                            reason="cross_language",
+                            detail=pub.code,
+                        ),
                         warnings=["rewrite_failed_using_rule_keywords"],
                     )
                 )
-        if self.native is None:
+        native = self.native
+        if native is None:
             return out
 
         async def one(req: Any) -> _StageResult | None:
             key = req.site.key
-            if not self.native.can_search(key):
+            if not native.can_search(key):
                 return None
-            lang = "zh" if req.domains == ("zh.wikipedia.org",) else ("en" if req.domains == ("en.wikipedia.org",) else intent.language)
+            lang = (
+                "zh"
+                if req.domains == ("zh.wikipedia.org",)
+                else ("en" if req.domains == ("en.wikipedia.org",) else intent.language)
+            )
             if req.site.language == "en" or (key == "wikipedia" and lang == "en"):
                 query = rewrite.get("topic_en") or (intent.topic if intent.language == "en" else "")
             elif req.site.language == "zh" or lang == "zh":
@@ -965,13 +1057,21 @@ class Orchestrator:
                 return None
             op_started = time.perf_counter()
             try:
-                items = await self.native.search(key, query, limit=5, deadline=min(15.0, deadline.remaining), lang=lang)
+                items = await native.search(
+                    key, query, limit=5, deadline=min(15.0, deadline.remaining), lang=lang
+                )
             except (asyncio.CancelledError, TimeoutError):
                 raise
             except Exception as exc:
                 pub = to_public_error(exc, provider=key)
                 return _StageResult(
-                    stage=RouteStage(provider=key, operation="search", outcome="error", reason="site_native", detail=pub.code),
+                    stage=RouteStage(
+                        provider=key,
+                        operation="search",
+                        outcome="error",
+                        reason="site_native",
+                        detail=pub.code,
+                    ),
                     error=ErrorItem(**pub.to_dict()),
                 )
             return _StageResult(
@@ -983,8 +1083,12 @@ class Orchestrator:
                     latency_ms=int((time.perf_counter() - op_started) * 1000),
                     detail=f"{len(items)} results",
                 ),
-                provider_result=ProviderSearchResult(provider=key, query=query, results=items,
-                                                     citations=[{"title": i.title, "url": i.url} for i in items]),
+                provider_result=ProviderSearchResult(
+                    provider=key,
+                    query=query,
+                    results=items,
+                    citations=[{"title": i.title, "url": i.url} for i in items],
+                ),
                 output_key=f"native:{key}",
             )
 
@@ -1007,9 +1111,13 @@ class Orchestrator:
 
         def topic_for(language: str) -> str:
             if language == "en":
-                return rewrite.get("topic_en") or (intent.topic if intent.language == "en" else request.query)
+                return rewrite.get("topic_en") or (
+                    intent.topic if intent.language == "en" else request.query
+                )
             if language == "zh":
-                return rewrite.get("topic_zh") or (intent.topic if intent.language == "zh" else request.query)
+                return rewrite.get("topic_zh") or (
+                    intent.topic if intent.language == "zh" else request.query
+                )
             return intent.topic or request.query
 
         missing_sites = {r.target for r in unmet(coverage, "site")}
@@ -1036,11 +1144,23 @@ class Orchestrator:
                     key="tavily:recency",
                 )
             )
-        for req in unmet(coverage, "entity")[:2]:
-            out.append(replace(template, reason="missing_entity", query=req.target, key=f"tavily:entity:{req.target}"))
+        for entity in unmet(coverage, "entity")[:2]:
+            out.append(
+                replace(
+                    template,
+                    reason="missing_entity",
+                    query=entity.target,
+                    key=f"tavily:entity:{entity.target}",
+                )
+            )
         if unmet(coverage, "language") and intent.target_language and not out:
             out.append(
-                replace(template, reason="target_language", query=topic_for(intent.target_language), key="tavily:language")
+                replace(
+                    template,
+                    reason="target_language",
+                    query=topic_for(intent.target_language),
+                    key="tavily:language",
+                )
             )
         return out
 
@@ -1081,21 +1201,38 @@ class Orchestrator:
             prior = min(1.0, math.log1p(size) / 6) if isinstance(size, (int, float)) else 0.0
             return (round(overlap, 2), prior, -index)
 
-        ranked = [item for _, item in sorted(((relevance(r, i), r) for i, r in enumerate(results)), key=lambda x: x[0], reverse=True)]
+        ranked = [
+            item
+            for _, item in sorted(
+                ((relevance(r, i), r) for i, r in enumerate(results)),
+                key=lambda x: x[0],
+                reverse=True,
+            )
+        ]
         for item in ranked:
             ref = thread_ref(item.url)
             if ref is None:
                 site = site_for_url(item.url)
-                if intent.comments and site is not None and site.is_content_url(item.url) and (
-                    not required or any(r.site.key == site.key for r in required)
+                if (
+                    intent.comments
+                    and site is not None
+                    and site.is_content_url(item.url)
+                    and (not required or any(r.site.key == site.key for r in required))
                 ):
                     unreadable.append(item.url)
                 continue
-            if required and not any(r.site.reader == ref[0] or r.site.key == ref[0] for r in required):
+            if required and not any(
+                r.site.reader == ref[0] or r.site.key == ref[0] for r in required
+            ):
                 continue
             if item.url not in candidates:
                 candidates.append(item.url)
-        focus = rewrite.get("comment_en") or intent.comment_focus or rewrite.get("topic_en") or intent.topic
+        focus = (
+            rewrite.get("comment_en")
+            or intent.comment_focus
+            or rewrite.get("topic_en")
+            or intent.topic
+        )
         if intent.comment_focus and rewrite.get("comment_en"):
             focus = f"{intent.comment_focus} {rewrite['comment_en']}"
         selected = candidates[:budget]
@@ -1104,7 +1241,9 @@ class Orchestrator:
             op_started = time.perf_counter()
             tasks = [
                 asyncio.ensure_future(
-                    self.native.read_thread(url, focus=focus, deadline=min(15.0, deadline.remaining), keep=8)
+                    self.native.read_thread(
+                        url, focus=focus, deadline=min(15.0, deadline.remaining), keep=8
+                    )
                 )
                 for url in selected
             ]
@@ -1113,17 +1252,24 @@ class Orchestrator:
                     await asyncio.gather(*tasks, return_exceptions=True)
             except TimeoutError:
                 warnings.append("thread_read_deadline")
-            for url, task in zip(selected, tasks):
+            for url, task in zip(selected, tasks, strict=True):
                 if task.done() and not task.cancelled() and task.exception() is None:
                     thread = task.result()
                 else:
-                    thread = ThreadEvidence(platform=(thread_ref(url) or ("unknown", ""))[0], url=url, status="failed", error="deadline_exceeded")
+                    thread = ThreadEvidence(
+                        platform=(thread_ref(url) or ("unknown", ""))[0],
+                        url=url,
+                        status="failed",
+                        error="deadline_exceeded",
+                    )
                 threads.append(thread)
                 stages.append(
                     RouteStage(
                         provider=thread.platform,
                         operation="read_thread",
-                        outcome="ok" if thread.status in {"read", "comments_read"} else ("skipped" if thread.status == "found" else "error"),
+                        outcome="ok"
+                        if thread.status in {"read", "comments_read"}
+                        else ("skipped" if thread.status == "found" else "error"),
                         reason="comments" if intent.comments else "thread",
                         latency_ms=int((time.perf_counter() - op_started) * 1000),
                         detail=thread.error or f"{len(thread.comments)} comments",
@@ -1131,9 +1277,10 @@ class Orchestrator:
                 )
         by_key = {dedupe_key(t.url): t for t in threads if t.status in {"read", "comments_read"}}
         for item in results:
-            thread = by_key.get(dedupe_key(item.url))
-            if thread is None:
+            found = by_key.get(dedupe_key(item.url))
+            if found is None:
                 continue
+            thread = found
             if thread.title and (not item.title or item.title.startswith("http")):
                 item.title = thread.title
             if not item.snippet and thread.body:
@@ -1162,7 +1309,16 @@ class Orchestrator:
         outputs = list(provider_outputs.values())
         if intent is not None and intent.sites:
             # Site-native results go right after the primary in the interleave.
-            outputs.sort(key=lambda r: 0 if r.provider == "xai" else 1 if self.native and r.provider in {"hackernews", "v2ex", "stackexchange", "wikipedia", "reddit"} else 2)
+            outputs.sort(
+                key=lambda r: (
+                    0
+                    if r.provider == "xai"
+                    else 1
+                    if self.native
+                    and r.provider in {"hackernews", "v2ex", "stackexchange", "wikipedia", "reddit"}
+                    else 2
+                )
+            )
         results, citations, evidence = merge_provider_results(
             outputs,
             max_results=request.max_results,
@@ -1182,7 +1338,10 @@ class Orchestrator:
                     if host and req.site.owns(host):
                         site_rank = 0 if req.site.is_content_url(item.url) else 1
                         break
-                return (site_rank if intent.sites else 0, -identifier_hits(identifiers, f"{item.url} {item.title}"))
+                return (
+                    site_rank if intent.sites else 0,
+                    -identifier_hits(identifiers, f"{item.url} {item.title}"),
+                )
 
             results = sorted(results, key=rank)
             for index, item in enumerate(results, start=1):
@@ -1229,7 +1388,9 @@ class Orchestrator:
         if not answer and (degraded or primary_capped or primary_unsearched):
             # Grok is down (degraded), was stopped at its time cap, or did not
             # search: fall back to the Tavily answer when a Tavily stage produced one.
-            tav = next((r for r in provider_outputs.values() if r.provider == "tavily" and r.answer), None)
+            tav = next(
+                (r for r in provider_outputs.values() if r.provider == "tavily" and r.answer), None
+            )
             if tav is not None:
                 answer = tav.answer
                 if degraded:
@@ -1246,7 +1407,7 @@ class Orchestrator:
                 answer = f"{answer}\n\n{quoted}" if answer else quoted
                 warnings.append("answer_includes_api_comments")
 
-        status = "ok"
+        status: Literal["ok", "partial", "error"] = "ok"
         if errors and (results or answer):
             status = "partial"
         elif errors and not results and not answer:
@@ -1254,8 +1415,18 @@ class Orchestrator:
         if degraded:
             status = "partial" if (results or answer) else "error"
 
-        governed = intent is not None and bool(intent.sites or intent.entities or intent.recency_hours or intent.target_language_explicit)
-        if sufficiency is not None and not sufficiency.sufficient and primary is not None and not governed:
+        governed = intent is not None and bool(
+            intent.sites
+            or intent.entities
+            or intent.recency_hours
+            or intent.target_language_explicit
+        )
+        if (
+            sufficiency is not None
+            and not sufficiency.sufficient
+            and primary is not None
+            and not governed
+        ):
             # With explicit requirements the coverage block replaces this signal.
             warnings.append("primary_insufficient:" + ",".join(sufficiency.reasons[:4]))
 
@@ -1274,12 +1445,22 @@ class Orchestrator:
             coverage = evaluate_coverage(intent, results, [c.url for c in citations], threads)
             if coverage.status == "insufficient":
                 warnings.append(
-                    "coverage_insufficient:" + ",".join(f"{r.kind}:{r.target}" for r in coverage.requirements if not r.satisfied)[:200]
+                    "coverage_insufficient:"
+                    + ",".join(
+                        f"{r.kind}:{r.target}" for r in coverage.requirements if not r.satisfied
+                    )[:200]
                 )
             next_steps = _next_steps(intent, coverage, results, threads)
             evidence.threads_read = sum(1 for t in threads if t.status in {"read", "comments_read"})
-            evidence.comments_read = sum(len(t.comments) for t in threads if t.status == "comments_read")
+            evidence.comments_read = sum(
+                len(t.comments) for t in threads if t.status == "comments_read"
+            )
         timing_ms = int((time.perf_counter() - started) * 1000)
+        ttl = (
+            self.config.cache.news_ttl_seconds
+            if plan.signals.recency or request.mode == "news"
+            else self.config.cache.search_ttl_seconds
+        )
         response = SearchResponse(
             status=status,
             query=request.query,
@@ -1290,7 +1471,7 @@ class Orchestrator:
             evidence=evidence,
             cache=CacheMeta(
                 hit=False,
-                ttl_seconds=self.config.cache.search_ttl_seconds,
+                ttl_seconds=ttl,
                 namespace="search",
             ),
             warnings=warnings,
@@ -1302,12 +1483,7 @@ class Orchestrator:
             next_steps=next_steps,
         )
         # Never cache timed-out responses.
-        if not timed_out and status in {"ok", "partial"} and (results or answer) and not request.fresh:
-            ttl = (
-                self.config.cache.news_ttl_seconds
-                if plan.signals.recency or request.mode == "news"
-                else self.config.cache.search_ttl_seconds
-            )
+        if not timed_out and status in {"ok", "partial"} and (results or answer):
             self.cache.set(self._search_cache_key(request), response.model_dump(), ttl)
         return response
 
@@ -1371,18 +1547,38 @@ class Orchestrator:
         )
 
     async def fetch(self, request: FetchRequest) -> FetchResponse:
+        token = refreshing.set(request.fresh)
+        try:
+            async with asyncio.timeout(self.config.reliability.timeout_seconds):
+                return await self._fetch(request)
+        except TimeoutError:
+            err = to_public_error(TimeoutError_("fetch deadline exceeded"), provider="allsearch")
+            return FetchResponse(status="error", url="", errors=[ErrorItem(**err.to_dict())])
+        finally:
+            refreshing.reset(token)
+
+    async def _fetch(self, request: FetchRequest) -> FetchResponse:
         started = time.perf_counter()
         stages: list[RouteStage] = []
         errors: list[ErrorItem] = []
         warnings: list[str] = []
 
         try:
-            self._check_url(request.url)
-        except UnsafeURLError as exc:
+            await self._check_url(request.url)
+        except (UnsafeURLError, ValueError) as exc:
             return FetchResponse(
                 status="error",
-                url=request.url,
-                route=RouteInfo(stages=[RouteStage(provider="security", operation="validate", outcome="error", reason="ssrf")]),
+                url="",
+                route=RouteInfo(
+                    stages=[
+                        RouteStage(
+                            provider="security",
+                            operation="validate",
+                            outcome="error",
+                            reason="ssrf",
+                        )
+                    ]
+                ),
                 errors=[ErrorItem(**to_public_error(exc, provider="security").to_dict())],
                 timing_ms=int((time.perf_counter() - started) * 1000),
             )
@@ -1431,7 +1627,10 @@ class Orchestrator:
                     content_type="text/markdown",
                     provider=thread.platform,
                     truncated=truncated,
-                    metadata={"source_api": thread.source_api, "comments_total": thread.comments_total},
+                    metadata={
+                        "source_api": thread.source_api,
+                        "comments_total": thread.comments_total,
+                    },
                     route=RouteInfo(stages=stages),
                     cache=CacheMeta(hit=False, ttl_seconds=self.config.cache.fetch_ttl_seconds),
                     warnings=warnings,
@@ -1439,8 +1638,11 @@ class Orchestrator:
                     timing_ms=int((time.perf_counter() - started) * 1000),
                     thread=thread,
                 )
-                if not request.fresh:
-                    self.cache.set(self._fetch_cache_key(request), response.model_dump(), self.config.cache.fetch_ttl_seconds)
+                self.cache.set(
+                    self._fetch_cache_key(request),
+                    response.model_dump(),
+                    self.config.cache.fetch_ttl_seconds,
+                )
                 return response
             warnings.append(f"thread_api_{thread.status}:{thread.error}")
 
@@ -1477,7 +1679,7 @@ class Orchestrator:
             if result.final_url:
                 # Redirect destination must also pass SSRF checks; short /
                 # anti-bot content is still returned for explicit fetches.
-                self._check_url(result.final_url)
+                await self._check_url(result.final_url)
             content = result.content or ""
             access = access_issue(content)
             if access is not None:
@@ -1486,7 +1688,8 @@ class Orchestrator:
                     ErrorItem(
                         provider="firecrawl",
                         code=access,
-                        message=f"the page returned a {access.replace('_', ' ')} instead of its content",
+                        message=f"the page returned a {access.replace('_', ' ')} "
+                        "instead of its content",
                         retryable=False,
                     )
                 )
@@ -1519,7 +1722,7 @@ class Orchestrator:
                 errors=errors,
                 timing_ms=int((time.perf_counter() - started) * 1000),
             )
-            if response.status in {"ok", "partial"} and content and not request.fresh:
+            if response.status in {"ok", "partial"} and content:
                 self.cache.set(
                     self._fetch_cache_key(request),
                     response.model_dump(),
@@ -1552,6 +1755,7 @@ class Orchestrator:
         self._register_health()
 
         if probe:
+
             async def probe_xai() -> dict[str, Any]:
                 if not self.config.xai.configured():
                     return {"ok": False, "reason": "not_configured"}
@@ -1581,23 +1785,22 @@ class Orchestrator:
                         if isinstance(item, dict) and isinstance(item.get("id"), str)
                     ]
                     if model_ids and self.config.xai.model not in model_ids:
-                        self.health_registry.record_failure("xai", "model_not_listed", retryable=False)
+                        self.health_registry.record_failure(
+                            "xai", "model_not_listed", retryable=False
+                        )
                         warnings.append("model_not_listed")
                         return {"ok": False, "reason": "model_not_listed"}
                 self.health_registry.record_success("xai", latency_ms)
                 return {"ok": True, "reason": "models_ok"}
 
-            for name, fn in (
-                ("xai", probe_xai),
-            ):
+            for name, fn in (("xai", probe_xai),):
                 try:
                     await self.health_registry.probe_once(name, fn)
                 except Exception as exc:
                     warnings.append(f"probe_{name}_failed:{exc.__class__.__name__}")
 
         providers = [
-            ProviderHealth(**state.to_dict())
-            for state in self.health_registry.all_states()
+            ProviderHealth(**state.to_dict()) for state in self.health_registry.all_states()
         ]
         configured_primary = self.config.xai.configured()
         any_configured = any(
@@ -1608,6 +1811,7 @@ class Orchestrator:
                 self.config.firecrawl.configured(),
             ]
         )
+        status: Literal["ok", "degraded", "unavailable"]
         if configured_primary:
             xai_state = self.health_registry.get("xai")
             state_name = xai_state.state if xai_state else "idle"

@@ -17,17 +17,14 @@ import ipaddress
 import json
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from allsearch.errors import ConfigError
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-Scope = dict[str, Any]
-Receive = Callable[[], Awaitable[dict[str, Any]]]
-Send = Callable[[dict[str, Any]], Awaitable[None]]
-ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
+from allsearch.errors import ConfigError
 
 ANONYMOUS = "anonymous"
 PRINCIPAL_STATE_KEY = "allsearch_principal"
@@ -142,7 +139,9 @@ def load_http_security(
 class TokenBucket:
     """Per-principal token bucket. Not shared across worker processes."""
 
-    def __init__(self, rate_per_minute: int, burst: int, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self, rate_per_minute: int, burst: int, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self.rate = max(1, rate_per_minute) / 60.0
         self.burst = max(1, burst)
         self.clock = clock
@@ -162,7 +161,9 @@ class TokenBucket:
         return (1.0 - tokens) / self.rate
 
 
-async def _respond(send: Send, status: int, body: dict[str, Any], headers: list[tuple[bytes, bytes]] | None = None) -> None:
+async def _respond(
+    send: Send, status: int, body: dict[str, Any], headers: list[tuple[bytes, bytes]] | None = None
+) -> None:
     data = json.dumps(body).encode("utf-8")
     await send(
         {
@@ -181,7 +182,9 @@ async def _respond(send: Send, status: int, body: dict[str, Any], headers: list[
 class SecurityMiddleware:
     """ASGI wrapper around the FastMCP Streamable HTTP app."""
 
-    def __init__(self, app: ASGIApp, config: HttpSecurityConfig, *, health_path: str = "/healthz") -> None:
+    def __init__(
+        self, app: ASGIApp, config: HttpSecurityConfig, *, health_path: str = "/healthz"
+    ) -> None:
         self.app = app
         self.config = config
         self.health_path = health_path
@@ -242,16 +245,27 @@ class SecurityMiddleware:
         scope.setdefault("state", {})[PRINCIPAL_STATE_KEY] = principal
 
         limit = self.config.max_body_bytes
-        seen = 0
+        # Validate the entire bounded request before passing any bytes downstream.
+        body = bytearray()
+        while True:
+            msg = await receive()
+            if msg["type"] == "http.disconnect":
+                return
+            chunk = msg.get("body", b"")
+            if len(body) + len(chunk) > limit:
+                await _respond(send, 413, {"error": "request_too_large"})
+                return
+            body.extend(chunk)
+            if not msg.get("more_body"):
+                break
 
-        async def limited_receive() -> dict[str, Any]:
-            nonlocal seen
-            message = await receive()
-            if message.get("type") == "http.request":
-                seen += len(message.get("body") or b"")
-                if seen > limit:
-                    # Truncate: the JSON-RPC parser rejects the partial body.
-                    return {"type": "http.request", "body": b"", "more_body": False}
-            return message
+        sent = False
 
-        await self.app(scope, limited_receive, send)
+        async def replay() -> Message:
+            nonlocal sent
+            if sent:
+                return await receive()
+            sent = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, replay, send)

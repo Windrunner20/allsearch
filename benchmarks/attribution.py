@@ -37,7 +37,9 @@ def score_run(run: Path) -> dict[str, Any]:
             cid = obs["id"]
             verdicts = {
                 "v1": grader_v1.score_observation(v1_cases[cid], obs)["task"]["status"],
-                "v2_rules_v1_targets": harness.score_observation(v1_cases[cid], obs)["task"]["status"],
+                "v2_rules_v1_targets": harness.score_observation(v1_cases[cid], obs)["task"][
+                    "status"
+                ],
                 "v2": harness.score_observation(v2_cases[cid], obs)["task"]["status"],
             }
             for key, verdict in verdicts.items():
@@ -45,8 +47,10 @@ def score_run(run: Path) -> dict[str, Any]:
             per_case.setdefault(cid, {}).update({f"{arm}:{k}": v for k, v in verdicts.items()})
         out[arm] = counts
     out["cases_changed_by_grader"] = {
-        cid: v for cid, v in per_case.items()
-        if len({v[f"candidate:{k}"] == "pass" for k in ("v1", "v2")}) > 1 or len({v[f"baseline:{k}"] == "pass" for k in ("v1", "v2")}) > 1
+        cid: v
+        for cid, v in per_case.items()
+        if len({v[f"candidate:{k}"] == "pass" for k in ("v1", "v2")}) > 1
+        or len({v[f"baseline:{k}"] == "pass" for k in ("v1", "v2")}) > 1
     }
     return out
 
@@ -60,7 +64,10 @@ def main(argv: list[str]) -> int:
             print(f"| {key} | {result['baseline'][key]} | {result['candidate'][key]} |")
         print("\ncases whose pass/fail differs between v1 and v2 for either arm:")
         for cid, v in result["cases_changed_by_grader"].items():
-            print(f"- {cid}: baseline v1={v['baseline:v1']} v2={v['baseline:v2']}; candidate v1={v['candidate:v1']} v2={v['candidate:v2']}")
+            print(
+                f"- {cid}: baseline v1={v['baseline:v1']} v2={v['baseline:v2']}; "
+                f"candidate v1={v['candidate:v1']} v2={v['candidate:v2']}"
+            )
         print()
     return 0
 

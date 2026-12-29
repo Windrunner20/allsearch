@@ -94,7 +94,9 @@ def plan_case(case: dict[str, Any], config: AllSearchConfig, *, depth: str) -> d
         calls_if_sufficient.append("tavily")
     if any(stage.provider == "anysearch" for stage in plan.stages):
         calls_if_sufficient.append("anysearch")
-    calls_if_thin = list(dict.fromkeys([*calls_if_sufficient, *(["tavily"] if tavily_planned else [])]))
+    calls_if_thin = list(
+        dict.fromkeys([*calls_if_sufficient, *(["tavily"] if tavily_planned else [])])
+    )
     scrape = plan.scrape_budget if plan.scrape_after_merge else 0
     return {
         "id": case["id"],
@@ -107,9 +109,12 @@ def plan_case(case: dict[str, Any], config: AllSearchConfig, *, depth: str) -> d
         "docs": signals.docs,
         "verticals": list(signals.verticals),
         "stages": [stage.provider for stage in plan.stages],
-        "tavily_skipped_if_primary_sufficient": skipped_if_sufficient and case.get("kind", "search") == "search",
+        "tavily_skipped_if_primary_sufficient": skipped_if_sufficient
+        and case.get("kind", "search") == "search",
         "scrape_pages": scrape,
-        "calls_if_primary_sufficient": calls_if_sufficient if case.get("kind") != "fetch" else ["firecrawl"],
+        "calls_if_primary_sufficient": calls_if_sufficient
+        if case.get("kind") != "fetch"
+        else ["firecrawl"],
         "calls_if_primary_thin": calls_if_thin if case.get("kind") != "fetch" else ["firecrawl"],
     }
 
@@ -171,7 +176,8 @@ def current_stop_decision(
         "comparison": signals.comparison,
         "legacy_sufficient": legacy.sufficient,
         "sufficient": sufficient,
-        "reasons": legacy.reasons + [f"{r.kind}:{r.target}" for r in search_reqs if not r.satisfied],
+        "reasons": legacy.reasons
+        + [f"{r.kind}:{r.target}" for r in search_reqs if not r.satisfied],
         "supplement_skipped": skipped,
     }
 
@@ -192,7 +198,8 @@ def budget(plans: list[dict[str, Any]]) -> dict[str, Any]:
         "tavily_min": count("calls_if_primary_sufficient", "tavily"),
         "tavily_max": count("calls_if_primary_thin", "tavily"),
         "anysearch_min": count("calls_if_primary_sufficient", "anysearch"),
-        "firecrawl_pages_max": sum(item["scrape_pages"] for item in search_plans) + len(fetch_plans),
+        "firecrawl_pages_max": sum(item["scrape_pages"] for item in search_plans)
+        + len(fetch_plans),
         "skipped_supplement_if_primary_looks_full": sum(
             1 for item in search_plans if item["tavily_skipped_if_primary_sufficient"]
         ),
@@ -258,8 +265,15 @@ def _discovery_status(case: dict[str, Any], observation: dict[str, Any]) -> dict
         evidence = [str(token) for token in target.get("discovery_evidence") or []]
         # v2: a page the arm actually read is evidence about itself, so the
         # tokens may also come from that page's fetched content.
-        read = [item for item in _records(observation, "fetched") if item.get("url") and _target_url_match(str(item["url"]), target)]
-        if rows and (_text_has(rows, evidence, ("title", "snippet")) or (read and _text_has(read, evidence, ("content",)))):
+        read = [
+            item
+            for item in _records(observation, "fetched")
+            if item.get("url") and _target_url_match(str(item["url"]), target)
+        ]
+        if rows and (
+            _text_has(rows, evidence, ("title", "snippet"))
+            or (read and _text_has(read, evidence, ("content",)))
+        ):
             matched.append(target.get("id") or target.get("url"))
     require_all = bool(case.get("require_all_targets", True))
     if (require_all and len(matched) == len(targets)) or (not require_all and matched):
@@ -278,8 +292,15 @@ def _reading_status(case: dict[str, Any], observation: dict[str, Any]) -> dict[s
     targets = [item for item in case.get("targets") or [] if isinstance(item, dict)] or [{}]
     ok = True
     for target in targets:
-        rows = [item for item in fetched if item.get("url") and _target_url_match(str(item["url"]), target)]
-        evidence = [str(token) for token in (target.get("reading_evidence") or target.get("discovery_evidence") or [])]
+        rows = [
+            item
+            for item in fetched
+            if item.get("url") and _target_url_match(str(item["url"]), target)
+        ]
+        evidence = [
+            str(token)
+            for token in (target.get("reading_evidence") or target.get("discovery_evidence") or [])
+        ]
         if not rows or not _text_has(rows, evidence, ("content",)):
             ok = False
     return {"status": "pass" if ok else "fail"}
@@ -318,7 +339,9 @@ def _comment_status(case: dict[str, Any], observation: dict[str, Any]) -> dict[s
                     break
                 continue
             sources = [str(item.get(key) or "") for key in ("thread_url", "url")]
-            if any(src and _target_url_match(src, page) for src in sources for page in page_targets):
+            if any(
+                src and _target_url_match(src, page) for src in sources for page in page_targets
+            ):
                 matched.append(label)
                 break
     require_all = bool(case.get("require_all_comments", True))
@@ -400,15 +423,29 @@ def observed_access_failure(observation: dict[str, Any]) -> str | None:
     named "chaptcha").
     """
     parts: list[str] = []
-    nested = [e for page in _records(observation, "fetched") for e in page.get("errors") or [] if isinstance(e, dict)]
+    nested = [
+        e
+        for page in _records(observation, "fetched")
+        for e in page.get("errors") or []
+        if isinstance(e, dict)
+    ]
     for error in _records(observation, "errors") + nested:
-        if str(error.get("code") or "") in {"login_required", "captcha", "paywall", "access_blocked", "site_not_supported"}:
+        if str(error.get("code") or "") in {
+            "login_required",
+            "captcha",
+            "paywall",
+            "access_blocked",
+            "site_not_supported",
+        }:
             return {"login_required": "login", "captcha": "anti_bot", "paywall": "paywall"}.get(
                 str(error.get("code")), "anti_bot"
             )
     for key in ("fetched", "errors"):
         for item in _records(observation, key):
-            parts.extend(str(item.get(field) or "") for field in ("title", "snippet", "content", "text", "message", "code"))
+            parts.extend(
+                str(item.get(field) or "")
+                for field in ("title", "snippet", "content", "text", "message", "code")
+            )
     combined = "\n".join(parts).lower()
     for label, markers in ACCESS_MARKERS.items():
         if any(marker in combined for marker in markers):
@@ -473,8 +510,13 @@ def compare_protocol() -> dict[str, Any]:
         "same_query": True,
         "same_deadline_seconds": 45,
         "allsearch_depth": "balanced",
-        "baseline": "One search per case from Pi Web Access or another single search API. Same query text, no rewriting, 45 second cap. Save the same observation JSON.",
-        "do_not_mix": "verify and deep are extra arms. Do not average them into the balanced comparison.",
+        "baseline": (
+            "One search per case from Pi Web Access or another single search API. Same "
+            "query text, no rewriting, 45 second cap. Save the same observation JSON."
+        ),
+        "do_not_mix": (
+            "verify and deep are extra arms. Do not average them into the balanced comparison."
+        ),
         "score": "Compare each dimension separately. Do not publish one combined score.",
     }
 
@@ -501,13 +543,23 @@ def pilot_plan(cases: list[dict[str, Any]], config: AllSearchConfig) -> dict[str
         "ids": [case["id"] for case in selected],
         "deadline_seconds_per_case": 45,
         "serial_time_ceiling_seconds": 45 * len(selected),
-        "stop": "Stop the run on the second 401 or 429 from one provider, or when a case exceeds 45 seconds.",
+        "stop": (
+            "Stop the run on the second 401 or 429 from one provider, or when a case "
+            "exceeds 45 seconds."
+        ),
         "search_calls": totals,
-        "on_demand_reads": "After search, fetch at most 2 already discovered URLs for cases whose task requires reading or comments. Do not search again.",
-        "firecrawl_read_ceiling": 2 * sum(
+        "on_demand_reads": (
+            "After search, fetch at most 2 already discovered URLs for cases whose task "
+            "requires reading or comments. Do not search again."
+        ),
+        "firecrawl_read_ceiling": 2
+        * sum(
             1 for case in selected if {"reading", "comments"} & set(case.get("task_requires") or [])
         ),
-        "cost": "Call counts are the ceiling. Do not convert them to dollars without the account's current price.",
+        "cost": (
+            "Call counts are the ceiling. Do not convert them to dollars without the "
+            "account's current price."
+        ),
     }
 
 
@@ -546,7 +598,9 @@ def _run(args: argparse.Namespace) -> int:
             for item in json.loads(args.observations.read_text(encoding="utf-8"))
             if isinstance(item, dict) and item.get("id")
         }
-        _print({"results": [score_observation(case, observed.get(case["id"], {})) for case in cases]})
+        _print(
+            {"results": [score_observation(case, observed.get(case["id"], {})) for case in cases]}
+        )
         return 0
     from allsearch.config import load_config
 

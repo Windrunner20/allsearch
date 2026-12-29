@@ -37,7 +37,9 @@ def evaluate_primary_sufficiency(
     urls = [c.get("url", "") for c in citations]
     if not urls:
         # URLs that appear only in the answer text are claims, not evidence.
-        urls = [r.url for r in primary.results if r.url and not (r.metadata or {}).get("from_answer")]
+        urls = [
+            r.url for r in primary.results if r.url and not (r.metadata or {}).get("from_answer")
+        ]
     # Apply the same final domain filter used for structured results.
     urls = [
         u
@@ -79,7 +81,11 @@ def evaluate_primary_sufficiency(
         reasons.append("vertical_without_structured_evidence")
 
     # long prose without evidence is insufficient for balanced+
-    if depth in {"balanced", "verify", "deep"} and citation_count == 0 and len((primary.answer or "")) > 200:
+    if (
+        depth in {"balanced", "verify", "deep"}
+        and citation_count == 0
+        and len(primary.answer or "") > 200
+    ):
         reasons.append("long_answer_without_citations")
 
     sufficient = not reasons
@@ -93,7 +99,13 @@ def content_quality_issue(content: str) -> str | None:
     lowered = text.lower()
     if len(text) < 40:
         return "content_too_short"
-    markers = ("captcha", "access denied", "enable javascript", "cf-browser-verification", "are you a robot")
+    markers = (
+        "captcha",
+        "access denied",
+        "enable javascript",
+        "cf-browser-verification",
+        "are you a robot",
+    )
     if any(m in lowered for m in markers):
         return "anti_bot_shell"
     return None
@@ -132,7 +144,16 @@ _ACCESS_MARKERS = (
             "请打开小红书",
         ),
     ),
-    ("paywall", ("subscribe to continue", "subscription required", "to continue reading", "already a subscriber", "订阅后阅读")),
+    (
+        "paywall",
+        (
+            "subscribe to continue",
+            "subscription required",
+            "to continue reading",
+            "already a subscriber",
+            "订阅后阅读",
+        ),
+    ),
 )
 
 # Xiaohongshu restriction shells often surface an error code in JSON/text.

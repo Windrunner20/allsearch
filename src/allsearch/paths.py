@@ -44,7 +44,6 @@ def ensure_private_dir(path: Path) -> Path:
     On Windows ``chmod`` only toggles the read-only bit, so the directory keeps
     the ACL inherited from the user profile, which is already per-user.
     """
-    path.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
-        os.chmod(path, 0o700)
+    # Never change permissions on a caller-owned directory.
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path

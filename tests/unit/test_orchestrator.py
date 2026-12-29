@@ -121,7 +121,10 @@ async def test_primary_circuit_open_emits_structured_error(base_config):
         orch.health_registry.record_failure("xai", "error", retryable=True)
     resp = await orch.search(SearchRequest(query="anything", depth="balanced"))
     assert resp.status == "error"
-    assert any(e.code in {"primary_unavailable", "circuit_open"} and e.provider == "xai" for e in resp.errors)
+    assert any(
+        e.code in {"primary_unavailable", "circuit_open"} and e.provider == "xai"
+        for e in resp.errors
+    )
 
 
 @pytest.mark.asyncio
@@ -132,7 +135,10 @@ async def test_anysearch_vertical_cve(base_config):
         SearchRequest(query="Explain CVE-2024-1234 impact", depth="balanced", vertical="security")
     )
     assert anysearch.calls
-    assert any(r.provider == "anysearch" or "anysearch" in r.matched_providers for r in resp.results) or resp.results
+    assert (
+        any(r.provider == "anysearch" or "anysearch" in r.matched_providers for r in resp.results)
+        or resp.results
+    )
 
 
 @pytest.mark.asyncio
@@ -171,7 +177,11 @@ async def test_deep_firecrawl_post_discovery(base_config, no_dns):
 @pytest.mark.asyncio
 async def test_fetch_ssrf_blocked(base_config):
     orch = make_orchestrator(base_config)
-    resp = await orch.fetch(__import__("allsearch.models", fromlist=["FetchRequest"]).FetchRequest(url="http://127.0.0.1/secret"))
+    resp = await orch.fetch(
+        __import__("allsearch.models", fromlist=["FetchRequest"]).FetchRequest(
+            url="http://127.0.0.1/secret"
+        )
+    )
     assert resp.status == "error"
     assert resp.errors
 
@@ -263,9 +273,7 @@ async def test_group1_concurrent_and_deterministic_order(base_config):
     # Route stage order matches the plan's group-1 order (deterministic).
     plan = build_execution_plan(req, base_config)
     expected = [s.provider for s in plan.stages if s.parallel_group == 1]
-    actual = [
-        s.provider for s in resp.route.stages if s.provider in {"tavily", "anysearch"}
-    ]
+    actual = [s.provider for s in resp.route.stages if s.provider in {"tavily", "anysearch"}]
     assert actual == expected
     assert expected == ["tavily", "anysearch"]
 
@@ -378,9 +386,7 @@ async def test_deadline_exhausted_between_phases_is_reported_and_not_cached(
     assert resp.status == "partial"
     assert not tavily.calls
     assert any(
-        s.provider == "tavily"
-        and s.outcome == "skipped"
-        and s.reason == "deadline_exceeded"
+        s.provider == "tavily" and s.outcome == "skipped" and s.reason == "deadline_exceeded"
         for s in resp.route.stages
     )
     dl = [e for e in resp.errors if e.code == "deadline_exceeded"]
@@ -666,9 +672,7 @@ async def test_group1_partial_completion_on_deadline(base_config, loop_clock):
                         vertical=kwargs.get("domain"),
                     )
                 ],
-                citations=[
-                    {"title": "v", "url": "https://nvd.nist.gov/vuln/detail/CVE-2024-1234"}
-                ],
+                citations=[{"title": "v", "url": "https://nvd.nist.gov/vuln/detail/CVE-2024-1234"}],
                 raw_warnings=["anysearch_partial_warning"],
             )
 
@@ -692,9 +696,7 @@ async def test_group1_partial_completion_on_deadline(base_config, loop_clock):
     ]
     # Hung supplement is marked skipped, not error.
     assert any(
-        s.provider == "tavily"
-        and s.outcome == "skipped"
-        and s.reason == "deadline_exceeded"
+        s.provider == "tavily" and s.outcome == "skipped" and s.reason == "deadline_exceeded"
         for s in resp.route.stages
     )
     # Exactly one structured deadline error with provider 'allsearch'.
@@ -749,15 +751,11 @@ async def test_auto_scrape_partial_completion_on_deadline(base_config, no_dns, l
     assert "https://docs.example.com/c" in attached
     assert HANG_URL not in attached
     # Route: two ok firecrawl stages + one skipped/deadline_exceeded.
-    oks = [
-        s for s in resp.route.stages if s.provider == "firecrawl" and s.outcome == "ok"
-    ]
+    oks = [s for s in resp.route.stages if s.provider == "firecrawl" and s.outcome == "ok"]
     skips = [
         s
         for s in resp.route.stages
-        if s.provider == "firecrawl"
-        and s.outcome == "skipped"
-        and s.reason == "deadline_exceeded"
+        if s.provider == "firecrawl" and s.outcome == "skipped" and s.reason == "deadline_exceeded"
     ]
     assert len(oks) == 2
     assert len(skips) == 1
@@ -807,14 +805,10 @@ async def test_group1_overlap_proven_with_active_counter(base_config):
 
     tavily = OverlapProvider("tavily", "https://example.com/a")
     anysearch = OverlapProvider("anysearch", "https://nvd.nist.gov/x")
-    orch = make_orchestrator(
-        base_config, xai=FakeXAI(), tavily=tavily, anysearch=anysearch
-    )
+    orch = make_orchestrator(base_config, xai=FakeXAI(), tavily=tavily, anysearch=anysearch)
     search_task = asyncio.ensure_future(
         orch.search(
-            SearchRequest(
-                query="CVE-2024-1234 details", depth="verify", vertical="security"
-            )
+            SearchRequest(query="CVE-2024-1234 details", depth="verify", vertical="security")
         )
     )
     try:
@@ -835,7 +829,12 @@ async def test_group1_overlap_proven_with_active_counter(base_config):
 def test_fetch_dns_policy_follows_firecrawl_location(base_config):
     hosted = base_config
     assert hosted.resolve_fetch_dns() is False
-    for internal in ("http://127.0.0.1:3002", "http://firecrawl:3002", "http://fc.internal", "http://10.0.0.5"):
+    for internal in (
+        "http://127.0.0.1:3002",
+        "http://firecrawl:3002",
+        "http://fc.internal",
+        "http://10.0.0.5",
+    ):
         cfg = replace(base_config, firecrawl=replace(base_config.firecrawl, base_url=internal))
         assert cfg.resolve_fetch_dns() is True, internal
     assert replace(base_config, fetch_dns_check="always").resolve_fetch_dns() is True

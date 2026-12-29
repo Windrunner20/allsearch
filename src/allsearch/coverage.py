@@ -20,7 +20,7 @@ from urllib.parse import unquote, urlparse
 
 from allsearch.intent import QueryIntent, SiteRequirement, language_of
 from allsearch.models import Coverage, Requirement, ResultItem, ThreadEvidence
-from allsearch.native import terms
+from allsearch.native import canonical_thread_url, terms
 
 
 def _site_hits(req: SiteRequirement, urls: list[str]) -> tuple[list[str], list[str]]:
@@ -87,7 +87,11 @@ def evaluate(
         ok = bool(content) if req.content_page else bool(on_site)
         site_status.append(ok)
         if ok:
-            detail = f"{len(content)} content page(s), e.g. {content[0]}" if content else f"{len(on_site)} page(s)"
+            detail = (
+                f"{len(content)} content page(s), e.g. {content[0]}"
+                if content
+                else f"{len(on_site)} page(s)"
+            )
         elif on_site:
             detail = f"only non-content pages on {req.site.name} (home, profile or list pages)"
         else:
@@ -107,10 +111,64 @@ def evaluate(
             )
         )
 
+    def scoped(links: list[str]) -> bool:
+        if not intent.sites:
+            return bool(links)
+        hits = []
+        for site in intent.sites:
+            pages, all_links = _site_hits(site, links)
+            hits.append(bool(pages if site.content_page else all_links))
+        return all(hits) if intent.all_sites else any(hits)
+
+    # Intersect the constraints before checking sites. An old target page
+    # and a new unrelated result must never jointly satisfy one requirement.
+    eligible = results
+    if intent.recency_hours:
+        current = now or datetime.now(UTC)
+        window = timedelta(hours=intent.recency_hours)
+        eligible = [
+            r
+            for r in eligible
+            if (t := _parse_time(r.published_at)) is not None
+            and timedelta(0) <= current - t <= window
+        ]
+        ok = scoped([r.url for r in eligible])
+        reqs.append(
+            Requirement(
+                kind="recency",
+                target=f"{intent.recency_hours}h",
+                satisfied=ok,
+                detail=f"{len(eligible)} results within window"
+                if ok
+                else "missing dated result on requested sources within window",
+            )
+        )
+    if intent.target_language and intent.target_language_explicit:
+        lang = intent.target_language
+        eligible = [r for r in eligible if r.title and language_of(r.title) == lang]
+        ok = scoped([r.url for r in eligible])
+        reqs.append(
+            Requirement(
+                kind="language",
+                target=lang,
+                satisfied=ok,
+                detail=f"{len(eligible)} matching titles"
+                if ok
+                else f"missing {lang} titles on eligible pages",
+            )
+        )
+
     if intent.comments:
         read = [t for t in threads if t.status == "comments_read" and t.comments]
-        relevant = [t for t in read if any((c.relevance or 0) > 0 for c in t.comments)] if intent.comment_focus else read
-        ok = bool(relevant)
+        relevant = (
+            [t for t in read if any((c.relevance or 0) > 0 for c in t.comments)]
+            if intent.comment_focus
+            else read
+        )
+        if intent.recency_hours or (intent.target_language and intent.target_language_explicit):
+            eligible_urls = {canonical_thread_url(r.url) for r in eligible}
+            relevant = [t for t in relevant if canonical_thread_url(t.url) in eligible_urls]
+        ok = scoped([t.url for t in relevant])
         if ok:
             total = sum(len(t.comments) for t in relevant)
             detail = f"{total} comment(s) read via API from {len(relevant)} thread(s)"
@@ -126,29 +184,17 @@ def evaluate(
                 if readable or not intent.sites
                 else f"no public comment API for {', '.join(r.site.name for r in intent.sites)}"
             )
-        reqs.append(Requirement(kind="comments", target=intent.comment_focus or "comments", satisfied=ok, detail=detail))
-
-    if intent.recency_hours:
-        current = now or datetime.now(UTC)
-        window = timedelta(hours=intent.recency_hours)
-        dated = [(r, _parse_time(r.published_at)) for r in results]
-        fresh = [r for r, t in dated if t is not None and timedelta(0) <= current - t <= window]
-        undated = sum(1 for _, t in dated if t is None)
-        detail = (
-            f"{len(fresh)} result(s) published in the last {intent.recency_hours}h"
-            if fresh
-            else f"no dated result in the last {intent.recency_hours}h ({undated} result(s) have no date)"
+        reqs.append(
+            Requirement(
+                kind="comments",
+                target=intent.comment_focus or "comments",
+                satisfied=ok,
+                detail=detail,
+            )
         )
-        reqs.append(Requirement(kind="recency", target=f"{intent.recency_hours}h", satisfied=bool(fresh), detail=detail))
-
-    if intent.target_language and intent.target_language_explicit:
-        lang = intent.target_language
-        matching = [r for r in results if r.title and language_of(r.title) == lang]
-        detail = f"{len(matching)} result(s) with {lang} titles" if matching else f"no result with a {lang} title"
-        reqs.append(Requirement(kind="language", target=lang, satisfied=bool(matching), detail=detail))
 
     if len(intent.entities) >= 2:
-        blobs = [_blob(r) for r in results]
+        blobs = [_blob(r) for r in eligible]
         for entity in intent.entities:
             ok = _entity_present(entity, blobs)
             reqs.append(
@@ -156,7 +202,9 @@ def evaluate(
                     kind="entity",
                     target=entity,
                     satisfied=ok,
-                    detail="covered by a result title, snippet or URL" if ok else "no result is about this side",
+                    detail="covered by a result title, snippet or URL"
+                    if ok
+                    else "no result is about this side",
                 )
             )
 

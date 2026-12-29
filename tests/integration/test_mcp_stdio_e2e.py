@@ -367,8 +367,11 @@ async def test_subprocess_stdio_initialize_list_and_call(mock_provider: _MockSer
     assert mock_provider.requests == ["/v1/responses"]
 
 
-def test_pi_bridge_cli_chain_uses_stdio_server(mock_provider: _MockServer):
+def test_pi_bridge_cli_chain_uses_stdio_server(mock_provider: _MockServer, tmp_path):
     env = _isolated_env(mock_provider.server_address[1])
+    env["ALLSEARCH_OUTPUT_MODE"] = "compact"
+    env["XDG_STATE_HOME"] = str(tmp_path)
+    env["LOCALAPPDATA"] = str(tmp_path)
     arguments = base64.b64encode(
         json.dumps(
             {"query": "普通网页", "depth": "balanced", "fresh": True, "max_results": 5},
@@ -393,6 +396,10 @@ def test_pi_bridge_cli_chain_uses_stdio_server(mock_provider: _MockServer):
     assert envelope["status"] == "ok"
     assert "https://example.com/a" in envelope["digest"]
     artifact = json.loads(Path(envelope["artifact_path"]).read_text(encoding="utf-8"))
+    assert "result_id" not in artifact["response"]
+    artifact_dir = Path(envelope["artifact_path"]).parent
+    assert artifact_dir.parent == tmp_path / "allsearch" / "pi-artifacts"
+    assert (artifact_dir / ".owner").is_file()
     assert artifact["response"]["schema_version"] == "1.1"
     assert artifact["response"]["results"]
     assert mock_provider.requests == ["/v1/responses"]

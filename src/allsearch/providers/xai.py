@@ -327,7 +327,9 @@ class XAIProvider:
         **_: Any,
     ) -> ProviderSearchResult:
         if not self.configured():
-            raise ProviderUnavailableError("xAI API key not configured", provider=self.name, code="primary_unavailable")
+            raise ProviderUnavailableError(
+                "xAI API key not configured", provider=self.name, code="primary_unavailable"
+            )
         if self.health:
             self.health.ensure_closed_or_raise(self.name)
 
@@ -362,15 +364,13 @@ class XAIProvider:
                 raise
 
         # Endpoint-level fallback via the OpenAI-compatible gateway.
-        assert fb is not None  # for type checkers; guaranteed by fb_available
+        if fb is None:
+            raise ProviderUnavailableError("missing fallback endpoint", provider=self.name)
         if fb.protocol != "openai":
             # Defensive: only OpenAI chat-completions fallback is supported.
             from allsearch.errors import ConfigError
 
-            raise ConfigError(
-                "xAI fallback only supports protocol=openai, got "
-                f"{fb.protocol!r}"
-            )
+            raise ConfigError(f"xAI fallback only supports protocol=openai, got {fb.protocol!r}")
         remaining = None
         if deadline_seconds is not None:
             remaining = max(0.0, deadline_seconds - (time.perf_counter() - started))
@@ -396,7 +396,9 @@ class XAIProvider:
                 self.health.record_failure(self.name, str(code), retryable=retryable)
             # Surface the original primary failure if both endpoints failed, since
             # the primary error is usually more diagnostic for callers.
-            raise last_exc if last_exc is not None else exc
+            if last_exc is not None:
+                raise last_exc from exc
+            raise
 
     async def _search_responses(
         self,
@@ -460,9 +462,7 @@ class XAIProvider:
                 if self.health:
                     self.health.record_success(self.name, latency_ms)
                 native_tool_usage = (
-                    response.get("server_side_tool_usage")
-                    or response.get("tool_usage")
-                    or {}
+                    response.get("server_side_tool_usage") or response.get("tool_usage") or {}
                 )
                 return ProviderSearchResult(
                     provider=self.name,
@@ -483,9 +483,7 @@ class XAIProvider:
                         "usage": response.get("usage") or {},
                     },
                     raw_warnings=(
-                        [f"xai_model_fallback:{self.config.model}->{model}"]
-                        if index > 0
-                        else []
+                        [f"xai_model_fallback:{self.config.model}->{model}"] if index > 0 else []
                     ),
                     latency_ms=latency_ms,
                 )
@@ -494,14 +492,17 @@ class XAIProvider:
                 raise
             except Exception as exc:
                 last_exc = exc
-                fallbackable = isinstance(exc, ProviderContractError) or (
-                    isinstance(exc, TransportError) and exc.retryable
-                ) or bool(getattr(exc, "retryable", False))
+                fallbackable = (
+                    isinstance(exc, ProviderContractError)
+                    or (isinstance(exc, TransportError) and exc.retryable)
+                    or bool(getattr(exc, "retryable", False))
+                )
                 if index + 1 < len(models) and fallbackable:
                     continue
                 raise
 
-        assert last_exc is not None
+        if last_exc is None:
+            raise ProviderUnavailableError("no search model configured", provider=self.name)
         raise last_exc
 
     async def _search_chat_fallback(
@@ -574,13 +575,19 @@ class XAIProvider:
         )
 
 
-REWRITE_PROMPT = """You turn a web search request into search-engine keyword queries.
+REWRITE_PROMPT = (
+    """You turn a web search request into search-engine keyword queries.
 Request: {query}
 
 Reply with one JSON object and nothing else:
-{{"topic_en": "English keywords for the subject only, no site names, no words like find/thread/post/comment",
- "topic_zh": "the same subject as Chinese keywords",
- "comment_en": "if the request describes a particular comment or reply, 6-12 English words a commenter would likely use to make that point, including synonyms; otherwise empty"}}"""
+"""
+    '{{"topic_en": "English keywords for the subject only, no site names, '
+    'no words like find/thread/post/comment",\n'
+    ' "topic_zh": "the same subject as Chinese keywords",\n'
+    ' "comment_en": "if the request describes a particular comment or reply, '
+    "6-12 English words a commenter would likely use to make that point, "
+    'including synonyms; otherwise empty"}}'
+)
 
 
 async def rewrite_query(
@@ -603,7 +610,10 @@ async def rewrite_query(
     response = await provider.transport.request_json(
         "POST",
         url,
-        headers={"Authorization": f"Bearer {provider.config.api_key}", "Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {provider.config.api_key}",
+            "Content-Type": "application/json",
+        },
         json=payload,
         deadline_seconds=deadline_seconds,
         provider="xai",

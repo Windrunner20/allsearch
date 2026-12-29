@@ -114,7 +114,12 @@ async def test_primary_402_triggers_fallback_to_chat_endpoint():
                             "message": {
                                 "content": "Paris is the capital.",
                                 "annotations": [
-                                    {"url_citation": {"url": "https://wikipedia.org/paris", "title": "Paris"}}
+                                    {
+                                        "url_citation": {
+                                            "url": "https://wikipedia.org/paris",
+                                            "title": "Paris",
+                                        }
+                                    }
                                 ],
                             }
                         }
@@ -223,7 +228,11 @@ def test_extract_chat_citations_dedupes():
     payload = {
         "search_sources": [{"url": "https://dup.example", "title": "1"}],
         "choices": [
-            {"message": {"annotations": [{"url_citation": {"url": "https://dup.example", "title": "2"}}]}}
+            {
+                "message": {
+                    "annotations": [{"url_citation": {"url": "https://dup.example", "title": "2"}}]
+                }
+            }
         ],
     }
     cites = XAIProvider.extract_chat_citations(payload)
@@ -267,10 +276,21 @@ async def test_fallback_payload_uses_endpoint_reasoning_effort():
 def test_responses_searched_needs_a_search_trace():
     from allsearch.providers.xai import XAIProvider
 
-    message = {"type": "message", "content": [{"type": "output_text", "text": "I searched the web.", "annotations": []}]}
+    message = {
+        "type": "message",
+        "content": [{"type": "output_text", "text": "I searched the web.", "annotations": []}],
+    }
     assert XAIProvider.responses_searched({"output": [message]}, []) is False
-    assert XAIProvider.responses_searched({"output": [{"type": "web_search_call"}, message]}, []) is True
-    assert XAIProvider.responses_searched({"output": [message]}, [{"title": "a", "url": "https://a.example"}]) is True
+    assert (
+        XAIProvider.responses_searched({"output": [{"type": "web_search_call"}, message]}, [])
+        is True
+    )
+    assert (
+        XAIProvider.responses_searched(
+            {"output": [message]}, [{"title": "a", "url": "https://a.example"}]
+        )
+        is True
+    )
 
 
 def test_chat_searched_ignores_urls_in_prose():
@@ -278,6 +298,11 @@ def test_chat_searched_ignores_urls_in_prose():
 
     prose = {"choices": [{"message": {"content": "See https://made-up.example/notes"}}]}
     assert XAIProvider.chat_searched(prose) is False
-    annotated = {"choices": [{"message": {"content": "x", "annotations": [{"type": "url_citation"}]}}]}
+    annotated = {
+        "choices": [{"message": {"content": "x", "annotations": [{"type": "url_citation"}]}}]
+    }
     assert XAIProvider.chat_searched(annotated) is True
-    assert XAIProvider.chat_searched({"search_sources": [{"url": "https://a.example"}], "choices": []}) is True
+    assert (
+        XAIProvider.chat_searched({"search_sources": [{"url": "https://a.example"}], "choices": []})
+        is True
+    )

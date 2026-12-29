@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -79,7 +79,7 @@ async def run_tool_round(
     resume: Path | None = None,
 ) -> Path:
     if resume is None:
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         out = RUNS / f"tool-{depth}-{stamp}"
         out.mkdir(parents=True, exist_ok=True)
         done: set[str] = set()
@@ -110,7 +110,7 @@ async def run_tool_round(
             t0 = time.perf_counter()
             observation: dict[str, Any] = {
                 "id": case["id"],
-                "executed_at": datetime.now(timezone.utc).isoformat(),
+                "executed_at": datetime.now(UTC).isoformat(),
                 "depth": depth,
                 "provider_query": provider_query(case),
             }
@@ -119,13 +119,21 @@ async def run_tool_round(
                     fetched = await app.fetch(FetchRequest(url=str(case["url"]), fresh=True))
                     payload = fetched.model_dump()
                     observation["fetched"] = [payload]
-                    observation["results"] = [{"url": payload.get("final_url") or payload.get("url"), "title": payload.get("title"), "snippet": ""}]
+                    observation["results"] = [
+                        {
+                            "url": payload.get("final_url") or payload.get("url"),
+                            "title": payload.get("title"),
+                            "snippet": "",
+                        }
+                    ]
                     observation["answer"] = ""
                     observation["errors"] = payload.get("errors") or []
                     observation["route"] = payload.get("route") or {}
                 else:
                     result = await app.search(
-                        SearchRequest(query=provider_query(case), depth=depth, fresh=True, max_results=8)
+                        SearchRequest(
+                            query=provider_query(case), depth=depth, fresh=True, max_results=8
+                        )
                     )
                     payload = result.model_dump()
                     observation["answer"] = payload.get("answer") or ""
@@ -136,14 +144,26 @@ async def run_tool_round(
                     observation["cache"] = payload.get("cache") or {}
                     needs_page = {"reading", "comments"} & set(case.get("task_requires") or [])
                     if needs_page:
-                        urls = [str(item.get("url") or "") for item in observation["results"] if item.get("url")]
+                        urls = [
+                            str(item.get("url") or "")
+                            for item in observation["results"]
+                            if item.get("url")
+                        ]
                         observation["fetched"] = await _fetch_ranked(app, urls, 2)
                     if "comments" in set(case.get("task_requires") or []):
-                        observation["comments"] = _comments_from_pages(observation.get("fetched") or [])
+                        observation["comments"] = _comments_from_pages(
+                            observation.get("fetched") or []
+                        )
                 dead = _auth_dead(payload)
                 disabled.update(dead)
             except Exception as exc:
-                observation["errors"] = [{"provider": "allsearch", "code": "runner_error", "message": redact_text(str(exc))}]
+                observation["errors"] = [
+                    {
+                        "provider": "allsearch",
+                        "code": "runner_error",
+                        "message": redact_text(str(exc)),
+                    }
+                ]
                 payload = {}
             observation["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
             stages = (observation.get("route") or {}).get("stages") or []
@@ -153,13 +173,22 @@ async def run_tool_round(
                     for stage in (page.get("route") or {}).get("stages") or []:
                         if stage.get("outcome") in {"ok", "partial", "error"}:
                             name = str(stage.get("provider") or "firecrawl")
-                            observation["api_calls"][name] = observation["api_calls"].get(name, 0) + 1
+                            observation["api_calls"][name] = (
+                                observation["api_calls"].get(name, 0) + 1
+                            )
             observation["score"] = score_observation(case, observation)
             rows.append(_redact(observation))
             (out / f"{index:02d}-{case['id']}.json").write_text(
                 json.dumps(rows[-1], ensure_ascii=False, indent=2), encoding="utf-8"
             )
-            print(f"{index}/{len(cases)} {case['id']} task={observation['score']['task']['status']} calls={observation['api_calls']}", flush=True)
+            print(
+                (
+                    f"{index}/{len(cases)} {case['id']} "
+                    f"task={observation['score']['task']['status']} "
+                    f"calls={observation['api_calls']}"
+                ),
+                flush=True,
+            )
     finally:
         await app.aclose()
     summary = {
@@ -168,7 +197,9 @@ async def run_tool_round(
         "disabled_after_auth": sorted(disabled),
         "rows": rows,
     }
-    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return out
 
 

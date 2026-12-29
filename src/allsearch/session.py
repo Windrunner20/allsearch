@@ -20,7 +20,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from allsearch.security import canonicalize_url
+from allsearch.cache import stable_hash
+from allsearch.security import canonicalize_url, resource_url
 
 STALE_ADVICE_AFTER = 3
 
@@ -30,6 +31,7 @@ class _Seen:
     result_id: str
     at: float
     count: int = 1
+    ttl: float = float("inf")
 
 
 @dataclass(slots=True)
@@ -39,11 +41,13 @@ class SessionState:
     searches: dict[str, _Seen] = field(default_factory=dict)
     fetches: dict[str, _Seen] = field(default_factory=dict)
     reads: dict[str, int] = field(default_factory=dict)
-    urls: set[str] = field(default_factory=set)
-    read_content: set[str] = field(default_factory=set)
+    urls: dict[str, float] = field(default_factory=dict)
+    read_content: dict[str, float] = field(default_factory=dict)
     search_times: deque[float] = field(default_factory=deque)
     fetch_times: deque[float] = field(default_factory=deque)
-    totals: dict[str, int] = field(default_factory=lambda: {"search": 0, "fetch": 0, "read_result": 0})
+    totals: dict[str, int] = field(
+        default_factory=lambda: {"search": 0, "fetch": 0, "read_result": 0}
+    )
     stale: int = 0
 
 
@@ -68,15 +72,17 @@ def search_key(arguments: dict[str, Any]) -> str:
         ",".join(sorted(d.casefold() for d in arguments.get("exclude_domains") or [])),
         str(arguments.get("vertical") or ""),
     ]
-    return "\x1f".join(parts)
+    return stable_hash(parts)
 
 
 def fetch_key(url: str, focus: str | None, max_chars: int) -> str:
-    return "\x1f".join([canonicalize_url(url) or url, (focus or "").casefold(), str(max_chars)])
+    return stable_hash([resource_url(url), focus or "", max_chars])
 
 
 class SessionRegistry:
-    def __init__(self, limits: SessionLimits | None = None, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self, limits: SessionLimits | None = None, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self.limits = limits or SessionLimits()
         self.clock = clock
         self._sessions: OrderedDict[str, SessionState] = OrderedDict()
@@ -96,14 +102,26 @@ class SessionRegistry:
     # -- repeat detection ---------------------------------------------------
     def previous(self, state: SessionState, table: str, key: str) -> _Seen | None:
         entry = getattr(state, table).get(key)
-        if entry is None or self.clock() - entry.at > self.limits.repeat_window_seconds:
+        if entry is None or self.clock() - entry.at >= min(
+            self.limits.repeat_window_seconds, entry.ttl
+        ):
             return None
         return entry
 
-    def remember(self, state: SessionState, table: str, key: str, result_id: str) -> None:
+    def remember(
+        self,
+        state: SessionState,
+        table: str,
+        key: str,
+        result_id: str,
+        *,
+        ttl: float = float("inf"),
+    ) -> None:
         entries: dict[str, _Seen] = getattr(state, table)
         old = entries.get(key)
-        entries[key] = _Seen(result_id=result_id, at=self.clock(), count=(old.count + 1) if old else 1)
+        entries[key] = _Seen(
+            result_id=result_id, at=self.clock(), ttl=ttl, count=(old.count + 1) if old else 1
+        )
         if len(entries) > 512:
             for stale_key in list(entries)[:128]:
                 entries.pop(stale_key, None)
@@ -125,7 +143,8 @@ class SessionRegistry:
 
     def charge(self, state: SessionState, kind: str) -> None:
         times = state.search_times if kind == "search" else state.fetch_times
-        times.append(self.clock())
+        if (self.limits.max_searches if kind == "search" else self.limits.max_fetches) > 0:
+            times.append(self.clock())
 
     # -- evidence accounting ------------------------------------------------
     def observe(
@@ -139,18 +158,26 @@ class SessionRegistry:
         progress: bool | None = None,
     ) -> dict[str, Any]:
         state.totals[tool] = state.totals.get(tool, 0) + 1
-        new_urls = 0
-        for url in urls:
-            canon = canonicalize_url(url) or url
-            if canon and canon not in state.urls:
-                state.urls.add(canon)
-                new_urls += 1
-        new_content = 0
-        for url in content_urls:
-            canon = canonicalize_url(url) or url
-            if canon and canon not in state.read_content:
-                state.read_content.add(canon)
-                new_content += 1
+        now = self.clock()
+
+        def track(known: dict[str, float], batch: Iterable[str]) -> int:
+            cutoff = now - self.limits.window_seconds
+            while known and next(iter(known.values())) <= cutoff:
+                del known[next(iter(known))]
+            added = 0
+            for url in batch:
+                if not url:
+                    continue
+                key = stable_hash(canonicalize_url(url) or url)
+                if known.pop(key, None) is None:
+                    added += 1
+                known[key] = now
+                if len(known) > 4096:
+                    del known[next(iter(known))]
+            return added
+
+        new_urls = track(state.urls, urls)
+        new_content = track(state.read_content, content_urls)
         progressed = (new_urls + new_content) > 0 and not repeat
         if progress is not None:
             progressed = progress and not repeat

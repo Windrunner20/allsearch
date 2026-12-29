@@ -59,7 +59,11 @@ def _usage(stages: list[dict[str, Any]]) -> dict[str, Any]:
         if isinstance(usage, dict) and isinstance(usage.get("cost_in_usd_ticks"), (int, float)):
             ticks += int(usage["cost_in_usd_ticks"])
         if stage.get("provider") == "tavily" and stage.get("outcome") == "ok":
-            tavily_credits += 2 if "verify" in str(stage.get("reason")) or "deep" in str(stage.get("reason")) else 1
+            tavily_credits += (
+                2
+                if "verify" in str(stage.get("reason")) or "deep" in str(stage.get("reason"))
+                else 1
+            )
     return {"calls": calls, "xai_cost_ticks": ticks, "tavily_credits_estimate": tavily_credits}
 
 
@@ -92,13 +96,25 @@ async def run_case(app: Orchestrator, case: dict[str, Any], depth: str) -> dict[
             stages += (fetched.get("route") or {}).get("stages") or []
             observation.update(
                 fetched=[fetched],
-                results=[{"url": fetched.get("final_url") or fetched.get("url"), "title": fetched.get("title"), "snippet": ""}],
+                results=[
+                    {
+                        "url": fetched.get("final_url") or fetched.get("url"),
+                        "title": fetched.get("title"),
+                        "snippet": "",
+                    }
+                ],
                 answer="",
                 errors=fetched.get("errors") or [],
                 comments=_comments(fetched),
             )
         else:
-            payload = (await app.search(SearchRequest(query=provider_query(case), depth=depth, fresh=True, max_results=8))).model_dump()
+            payload = (
+                await app.search(
+                    SearchRequest(
+                        query=provider_query(case), depth=depth, fresh=True, max_results=8
+                    )
+                )
+            ).model_dump()
             stages += (payload.get("route") or {}).get("stages") or []
             observation.update(
                 answer=payload.get("answer") or "",
@@ -107,13 +123,21 @@ async def run_case(app: Orchestrator, case: dict[str, Any], depth: str) -> dict[
                 errors=payload.get("errors") or [],
                 route=payload.get("route") or {},
                 coverage=payload.get("coverage"),
-                threads=[{k: v for k, v in t.items() if k != "comments"} | {"comments_read": len(t.get("comments") or [])} for t in payload.get("threads") or []],
+                threads=[
+                    {k: v for k, v in t.items() if k != "comments"}
+                    | {"comments_read": len(t.get("comments") or [])}
+                    for t in payload.get("threads") or []
+                ],
                 next_steps=payload.get("next_steps") or [],
                 comments=_comments(payload),
             )
             needs = {"reading", "comments"} & set(case.get("task_requires") or [])
             if needs:
-                urls: list[str] = [s["url"] for s in payload.get("next_steps") or [] if s.get("tool") == "fetch" and s.get("url")]
+                urls: list[str] = [
+                    s["url"]
+                    for s in payload.get("next_steps") or []
+                    if s.get("tool") == "fetch" and s.get("url")
+                ]
                 urls += [r["url"] for r in payload.get("results") or [] if r.get("url")]
                 fetched_pages = []
                 for url in dict.fromkeys(urls):
@@ -125,9 +149,15 @@ async def run_case(app: Orchestrator, case: dict[str, Any], depth: str) -> dict[
                     observation["comments"] += _comments(page)
                 observation["fetched"] = fetched_pages
         codes = {e.get("code") for e in observation.get("errors") or [] if isinstance(e, dict)}
-        observation["timed_out"] = bool(codes & {"deadline_exceeded"}) and not observation.get("answer") and not observation.get("results")
+        observation["timed_out"] = (
+            bool(codes & {"deadline_exceeded"})
+            and not observation.get("answer")
+            and not observation.get("results")
+        )
     except Exception as exc:  # noqa: BLE001 - recorded, run continues
-        observation["errors"] = [{"provider": "runner", "code": "runner_error", "message": redact_text(repr(exc))[:300]}]
+        observation["errors"] = [
+            {"provider": "runner", "code": "runner_error", "message": redact_text(repr(exc))[:300]}
+        ]
     observation["elapsed_ms"] = int((time.perf_counter() - started) * 1000)
     observation["usage"] = _usage(stages)
     return _redact(observation)
@@ -156,7 +186,10 @@ async def main(argv: list[str] | None = None) -> int:
         async with sem:
             observation = await run_case(app, case, args.depth)
         dest.write_text(json.dumps(observation, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"{case['id']} {observation['elapsed_ms']}ms {observation['usage']['calls']}", flush=True)
+        print(
+            f"{case['id']} {observation['elapsed_ms']}ms {observation['usage']['calls']}",
+            flush=True,
+        )
 
     try:
         await asyncio.gather(*(one(case) for case in cases))

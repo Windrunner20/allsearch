@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from allsearch.cache import MemoryCache
 from allsearch.errors import CircuitOpenError
@@ -143,7 +144,8 @@ class HealthRegistry:
         force: bool = False,
     ) -> Any:
         """Run a probe with TTL cache and in-flight collapse."""
-        assert self.cache is not None
+        if self.cache is None:
+            raise RuntimeError("health cache was not initialized")
         cache_key = self.cache.make_key("probe", {"provider": name})
         if not force:
             cached = self.cache.get(cache_key)
@@ -151,7 +153,7 @@ class HealthRegistry:
                 return cached
 
         if name in self._inflight_probes:
-            return await self._inflight_probes[name]
+            return await asyncio.shield(self._inflight_probes[name])
 
         loop = asyncio.get_event_loop()
         fut: asyncio.Future[Any] = loop.create_future()
@@ -164,8 +166,12 @@ class HealthRegistry:
                 state.probe_at = self._now()
             fut.set_result(result)
             return result
+        except asyncio.CancelledError:
+            fut.cancel()
+            raise
         except Exception as exc:
             fut.set_exception(exc)
+            fut.exception()  # consume if there were no waiters
             raise
         finally:
             self._inflight_probes.pop(name, None)

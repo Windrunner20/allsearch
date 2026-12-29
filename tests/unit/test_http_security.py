@@ -45,7 +45,13 @@ def test_http_requires_tokens_unless_anonymous_loopback():
 def test_tokens_file_format(tmp_path):
     token, line = new_token_line("alice")
     assert parse_tokens_file(f"# c\n\n{line}\n") == {hash_token(token): "alice"}
-    for bad in ["alice", "alice plain:abc", "al ice sha256:" + "0" * 64, "a/b sha256:" + "0" * 64, "a sha256:xyz"]:
+    for bad in [
+        "alice",
+        "alice plain:abc",
+        "al ice sha256:" + "0" * 64,
+        "a/b sha256:" + "0" * 64,
+        "a sha256:xyz",
+    ]:
         with pytest.raises(ConfigError):
             parse_tokens_file(bad)
     with pytest.raises(ConfigError, match="duplicate"):
@@ -81,9 +87,18 @@ class _Recorder:
         await send({"type": "http.response.body", "body": str(len(body)).encode()})
 
 
-async def _call(app, headers: list[tuple[bytes, bytes]], chunks: list[bytes], path: str = "/mcp", method: str = "POST"):
+async def _call(
+    app,
+    headers: list[tuple[bytes, bytes]],
+    chunks: list[bytes],
+    path: str = "/mcp",
+    method: str = "POST",
+):
     sent: list[dict[str, Any]] = []
-    queue = [{"type": "http.request", "body": c, "more_body": i < len(chunks) - 1} for i, c in enumerate(chunks)]
+    queue = [
+        {"type": "http.request", "body": c, "more_body": i < len(chunks) - 1}
+        for i, c in enumerate(chunks)
+    ]
 
     async def receive():
         return queue.pop(0) if queue else {"type": "http.disconnect"}
@@ -114,9 +129,9 @@ async def test_middleware_auth_rate_and_body_limits():
 
 
 @pytest.mark.asyncio
-async def test_streamed_body_over_limit_is_truncated():
+async def test_streamed_body_over_limit_is_rejected():
     inner = _Recorder()
     app = SecurityMiddleware(inner, _load(allow_anonymous=True, burst=10))
     status, body = await _call(app, [], [b"a" * 60, b"b" * 60])
-    assert status == 200
-    assert int(body) <= 100
+    assert status == 413
+    assert not inner.scopes

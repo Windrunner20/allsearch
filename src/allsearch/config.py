@@ -35,7 +35,9 @@ def _env_bool(name: str, default: bool) -> bool:
     return str(raw).strip().lower() in {"1", "true", "yes", "on", "y"}
 
 
-def _env_int(name: str, default: int, *, min_value: int | None = None, max_value: int | None = None) -> int:
+def _env_int(
+    name: str, default: int, *, min_value: int | None = None, max_value: int | None = None
+) -> int:
     raw = os.environ.get(name)
     if raw is None or str(raw).strip() == "":
         value = default
@@ -193,7 +195,8 @@ class AnySearchConfig:
 
     def __repr__(self) -> str:  # pragma: no cover
         return (
-            f"AnySearchConfig(api_key={_safe_repr_secret(self.api_key)!r}, endpoint={self.endpoint!r}, "
+            f"AnySearchConfig(api_key={_safe_repr_secret(self.api_key)!r}, "
+            f"endpoint={self.endpoint!r}, "
             f"enabled={self.enabled})"
         )
 
@@ -211,7 +214,8 @@ class FirecrawlConfig:
 
     def __repr__(self) -> str:  # pragma: no cover
         return (
-            f"FirecrawlConfig(api_key={_safe_repr_secret(self.api_key)!r}, base_url={self.base_url!r}, "
+            f"FirecrawlConfig(api_key={_safe_repr_secret(self.api_key)!r}, "
+            f"base_url={self.base_url!r}, "
             f"scrape_path={self.scrape_path!r})"
         )
 
@@ -223,6 +227,7 @@ class CacheConfig:
     fetch_ttl_seconds: int
     max_entries: int
     backend: str = "memory"
+    max_bytes: int = 67_108_864
 
 
 @dataclass(slots=True, frozen=True)
@@ -264,6 +269,7 @@ class AllSearchConfig:
     record_max_entries: int = 200
     record_max_bytes: int = 33_554_432
     record_max_entries_per_owner: int = 200
+    record_max_bytes_per_owner: int = 33_554_432
     compact_max_bytes: int = 8192
     # Streamable HTTP security. See http_security.py.
     http_token: str = ""
@@ -324,6 +330,17 @@ class AllSearchConfig:
         data["http_token"] = bool(self.http_token)
         data["reddit_client_secret"] = bool(self.reddit_client_secret)
         data["stackexchange_key"] = bool(self.stackexchange_key)
+        for section in (
+            data["xai"],
+            data["xai"].get("fallback_endpoint"),
+            data["anysearch"],
+            data["tavily"],
+            data["firecrawl"],
+        ):
+            if section:
+                for field in ("base_url", "endpoint"):
+                    if section.get(field):
+                        section[field] = redact_text(section[field])
         return data
 
     def __repr__(self) -> str:  # pragma: no cover
@@ -388,6 +405,8 @@ def _output_compact() -> bool:
 def load_config(*, env_file: str | Path | None = None) -> AllSearchConfig:
     load_dotenv_if_present(env_file)
 
+    if _env_str("ALLSEARCH_CACHE_BACKEND", default="memory") != "memory":
+        raise ConfigError("ALLSEARCH_CACHE_BACKEND must be memory")
     transport_raw = _env_str("ALLSEARCH_TRANSPORT", default="stdio").lower()
     if transport_raw not in {"stdio", "sse", "streamable-http"}:
         raise ConfigError(f"ALLSEARCH_TRANSPORT invalid: {transport_raw}")
@@ -399,7 +418,7 @@ def load_config(*, env_file: str | Path | None = None) -> AllSearchConfig:
     model = _env_str("ALLSEARCH_XAI_MODEL", default="grok-4.5")
     tavily_primary_key = _env_str("ALLSEARCH_TAVILY_API_KEY") or None
     # Pool keys: tokens separated by commas or newlines; whitespace/quotes trimmed.
-    # Supports ALLSEARCH_TAVILY_API_KEYS (preferred, plural) and legacy ALLSEARCH_TAVILY_EXTRA_API_KEYS.
+    # ALLSEARCH_TAVILY_EXTRA_API_KEYS is the legacy pool variable.
     tavily_pool_raw = _env_str(
         "ALLSEARCH_TAVILY_API_KEYS", "ALLSEARCH_TAVILY_EXTRA_API_KEYS", default=""
     )
@@ -416,9 +435,7 @@ def load_config(*, env_file: str | Path | None = None) -> AllSearchConfig:
         fallback_models: tuple[str, ...] = ()
     else:
         fallback_models = tuple(
-            candidate
-            for candidate in _csv_list(fallback_models_raw)
-            if candidate != model
+            candidate for candidate in _csv_list(fallback_models_raw) if candidate != model
         )
     reasoning_effort_raw = _env_str("ALLSEARCH_XAI_REASONING_EFFORT", default="low").lower()
     if reasoning_effort_raw in {"", "none", "off"}:
@@ -435,7 +452,7 @@ def load_config(*, env_file: str | Path | None = None) -> AllSearchConfig:
             )
         )
     )
-    # Do not hard-fail on unknown model IDs; account aliases vary. Warn via allowed list only if set.
+    # Account aliases vary. Unknown models are warnings only.
     if allowed_models and model not in allowed_models:
         # keep configurable; still accept operator choice
         pass
@@ -450,9 +467,7 @@ def load_config(*, env_file: str | Path | None = None) -> AllSearchConfig:
     xai_fb_key = _env_str("ALLSEARCH_XAI_FALLBACK_API_KEY", default="")
     xai_fallback_endpoint: XAIFallbackEndpoint | None = None
     if xai_fb_endpoint and xai_fb_key:
-        xai_fb_protocol_raw = _env_str(
-            "ALLSEARCH_XAI_FALLBACK_PROTOCOL", default="openai"
-        ).lower()
+        xai_fb_protocol_raw = _env_str("ALLSEARCH_XAI_FALLBACK_PROTOCOL", default="openai").lower()
         if xai_fb_protocol_raw != "openai":
             raise ConfigError(
                 "ALLSEARCH_XAI_FALLBACK_PROTOCOL must be openai; "
@@ -493,9 +508,7 @@ def load_config(*, env_file: str | Path | None = None) -> AllSearchConfig:
             timeout_seconds=_env_float("ALLSEARCH_TIMEOUT_SECONDS", 30.0, min_value=1.0),
             total_budget_seconds=_env_float("ALLSEARCH_TOTAL_BUDGET_SECONDS", 60.0, min_value=1.0),
             max_concurrency=_env_int("ALLSEARCH_MAX_CONCURRENCY", 4, min_value=1, max_value=32),
-            max_response_bytes=_env_int(
-                "ALLSEARCH_MAX_RESPONSE_BYTES", 33_554_432, min_value=1024
-            ),
+            max_response_bytes=_env_int("ALLSEARCH_MAX_RESPONSE_BYTES", 33_554_432, min_value=1024),
             health_probe_ttl_seconds=_env_int(
                 "ALLSEARCH_HEALTH_PROBE_TTL_SECONDS", 300, min_value=0
             ),
@@ -512,6 +525,7 @@ def load_config(*, env_file: str | Path | None = None) -> AllSearchConfig:
             news_ttl_seconds=_env_int("ALLSEARCH_NEWS_CACHE_TTL_SECONDS", 30, min_value=0),
             fetch_ttl_seconds=_env_int("ALLSEARCH_FETCH_CACHE_TTL_SECONDS", 900, min_value=0),
             max_entries=_env_int("ALLSEARCH_CACHE_MAX_ENTRIES", 512, min_value=1),
+            max_bytes=_env_int("ALLSEARCH_CACHE_MAX_BYTES", 67108864, min_value=4096),
             backend=_env_str("ALLSEARCH_CACHE_BACKEND", default="memory"),
         ),
         xai=XAIConfig(
@@ -568,8 +582,11 @@ def load_config(*, env_file: str | Path | None = None) -> AllSearchConfig:
         record_dir=_env_str("ALLSEARCH_RECORD_DIR", default=""),
         record_ttl_seconds=_env_int("ALLSEARCH_RECORD_TTL_SECONDS", 3600, min_value=1),
         record_max_entries=_env_int("ALLSEARCH_RECORD_MAX_ENTRIES", 200, min_value=1),
-        record_max_bytes=_env_int(
-            "ALLSEARCH_RECORD_MAX_BYTES", 33_554_432, min_value=4096
+        record_max_bytes=_env_int("ALLSEARCH_RECORD_MAX_BYTES", 33_554_432, min_value=4096),
+        record_max_bytes_per_owner=_env_int(
+            "ALLSEARCH_RECORD_MAX_BYTES_PER_OWNER",
+            _env_int("ALLSEARCH_RECORD_MAX_BYTES", 33554432, min_value=4096),
+            min_value=4096,
         ),
         record_max_entries_per_owner=_env_int(
             "ALLSEARCH_RECORD_MAX_ENTRIES_PER_OWNER",
@@ -584,9 +601,7 @@ def load_config(*, env_file: str | Path | None = None) -> AllSearchConfig:
         http_allow_anonymous=_env_bool("ALLSEARCH_HTTP_ALLOW_ANONYMOUS", False),
         http_rate_per_minute=_env_int("ALLSEARCH_HTTP_RATE_PER_MINUTE", 120, min_value=1),
         http_burst=_env_int("ALLSEARCH_HTTP_BURST", 30, min_value=1),
-        http_max_body_bytes=_env_int(
-            "ALLSEARCH_HTTP_MAX_BODY_BYTES", 1_048_576, min_value=1024
-        ),
+        http_max_body_bytes=_env_int("ALLSEARCH_HTTP_MAX_BODY_BYTES", 1_048_576, min_value=1024),
         http_allowed_hosts=tuple(_csv_list(_env_str("ALLSEARCH_HTTP_ALLOWED_HOSTS"))),
         http_allowed_origins=tuple(_csv_list(_env_str("ALLSEARCH_HTTP_ALLOWED_ORIGINS"))),
         session_window_seconds=_env_int("ALLSEARCH_SESSION_WINDOW_SECONDS", 900, min_value=10),

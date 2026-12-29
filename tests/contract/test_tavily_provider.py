@@ -29,7 +29,9 @@ async def test_tavily_request_contract():
     )
     transport = HttpTransport(timeout_seconds=5, max_retries=0)
     provider = TavilyProvider(cfg, transport)
-    result = await provider.search("test query", max_results=5, topic="news", search_depth="advanced")
+    result = await provider.search(
+        "test query", max_results=5, topic="news", search_depth="advanced"
+    )
     assert route.called
     body = json.loads(route.calls.last.request.content.decode())
     assert body["api_key"] == "tvly-test"

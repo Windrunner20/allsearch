@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/Windrunner20/allsearch/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/Windrunner20/allsearch/tests.yml?branch=main&style=flat-square&label=tests" alt="Tests status"></a>
-  <a href="https://github.com/Windrunner20/allsearch/releases/tag/v0.3.1"><img src="https://img.shields.io/badge/release-v0.3.1-0891b2?style=flat-square" alt="Release v0.3.1"></a>
+  <a href="https://github.com/Windrunner20/allsearch/releases/tag/v0.3.2"><img src="https://img.shields.io/badge/release-v0.3.2-0891b2?style=flat-square" alt="Release v0.3.2"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-0f766e?style=flat-square" alt="Python 3.11, 3.12, 3.13"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/MCP_SDK-1.26.0-155e75?style=flat-square" alt="MCP Python SDK 1.26.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Windrunner20/allsearch?style=flat-square" alt="MIT License"></a>
@@ -37,6 +37,8 @@ What makes it different from a thin search-API wrapper:
 AllSearch includes both a head-to-head blind evaluation against modern built-in search grounding and an offline-reproducible 39+9 case benchmark suite in [`benchmarks/`](benchmarks/README.md).
 
 ### 1. Head-to-Head Blind Bake-off (5 Hard Engineering Tasks, 100-Point Rubric)
+
+> The five-task comparison is a historical summary without a full per-task judging archive. The separate 39+9 archive can be rescored offline. Its three tool rounds used different candidate commits.
 
 Three search configurations answered the exact same 5 engineering research prompts (cross-language HN + V2EX SQLite write-contention dissent, Python 3.13/3.14 free-threaded PEP 703/779 audit, macOS OrbStack vs Docker Desktop memory/IO/VPN production pitfalls, MCP Python SDK Streamable HTTP disconnect issues, and Chinese walled-platform developer tool comparisons). Outputs were anonymized and graded blindly by an independent LLM judge on 4 dimensions (`0–5` each, `20` per task, `100` total) with live HTTP verification on cited URLs:
 
@@ -70,9 +72,9 @@ Requires **Python 3.11+**.
 
 ```bash
 # Recommended: isolated CLI install via uv or pipx
-uv tool install git+https://github.com/Windrunner20/allsearch@v0.3.1
+uv tool install git+https://github.com/Windrunner20/allsearch@v0.3.2
 # or
-pipx install git+https://github.com/Windrunner20/allsearch@v0.3.1
+pipx install git+https://github.com/Windrunner20/allsearch@v0.3.2
 ```
 
 <details>
@@ -116,7 +118,7 @@ allsearch --version
 allsearch check
 ```
 
-Expected success signal: `allsearch --version` prints `allsearch 0.3.1`, and `allsearch check` prints the resolved JSON configuration (with `"api_key": true` under `"xai"` and zero secret values exposed).
+Expected success signal: `allsearch --version` prints `allsearch 0.3.2`, and `allsearch check` prints the resolved JSON configuration (with `"api_key": true` under `"xai"` and zero secret values exposed).
 
 ### 4. Connect Your MCP Client
 
@@ -211,6 +213,12 @@ ALLSEARCH_HTTP_TOKENS_FILE=./tokens allsearch --transport streamable-http --host
 | `ALLSEARCH_HTTP_TOKENS_FILE` | Empty | Hashed bearer tokens file for `streamable-http` |
 
 Full variable catalog: [`.env.example`](.env.example).
+
+### Records and deployment
+
+Use a dedicated private `ALLSEARCH_RECORD_DIR`. Existing directory permissions are preserved. Common credential patterns are masked. Queries and page text can still contain sensitive information and providers receive search terms or URLs. Records are plaintext, expire after an hour by default and are pruned while running. Review older files separately. Set `ALLSEARCH_OUTPUT_MODE=full` to disable server record storage and paging. The legacy Pi bridge writes separate artifacts.
+
+When `data.items_truncated` is true, request a single results, comments or threads field with a zero-based `item_index`. Page through `data.content` using character offsets and `next_offset`. Results without body text use the snippet. The byte limit applies to each JSON text block. Optional session hints may be shortened. Fresh reads update native caches. See [deployment notes](deploy/README.md) for quotas, token rotation and Compose.
 
 ## Security, Limitations & Testing
 

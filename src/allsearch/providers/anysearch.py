@@ -181,12 +181,7 @@ def parse_directory_markdown(text: str) -> list[dict[str, Any]]:
     rows = _split_markdown_table(text)
     entries: list[dict[str, Any]] = []
     for row in rows:
-        sub = (
-            row.get("sub_domain")
-            or row.get("name")
-            or row.get("subdomain")
-            or ""
-        )
+        sub = row.get("sub_domain") or row.get("name") or row.get("subdomain") or ""
         sub = (sub or "").strip()
         if not sub:
             values = list(row.values())
@@ -194,12 +189,7 @@ def parse_directory_markdown(text: str) -> list[dict[str, Any]]:
                 sub = values[1].strip()
             if not sub:
                 continue
-        params_raw = (
-            row.get("params_schema")
-            or row.get("params")
-            or row.get("parameters")
-            or ""
-        )
+        params_raw = row.get("params_schema") or row.get("params") or row.get("parameters") or ""
         entry: dict[str, Any] = {
             "name": sub,
             "sub_domain": sub,
@@ -284,7 +274,9 @@ def _parse_search_markdown(
 
 def _has_structured_entries(directory: Any) -> bool:
     if isinstance(directory, list):
-        return any(isinstance(e, dict) and (e.get("name") or e.get("sub_domain")) for e in directory)
+        return any(
+            isinstance(e, dict) and (e.get("name") or e.get("sub_domain")) for e in directory
+        )
     if isinstance(directory, dict):
         for key in ("sub_domains", "subdomains", "items", "data"):
             block = directory.get(key)
@@ -355,7 +347,9 @@ class AnySearchProvider:
             return json.dumps(result, ensure_ascii=False)
         return str(result)
 
-    def parse_results(self, text: str, *, domain: str | None = None) -> tuple[list[ProviderResultItem], list[str]]:
+    def parse_results(
+        self, text: str, *, domain: str | None = None
+    ) -> tuple[list[ProviderResultItem], list[str]]:
         warnings: list[str] = []
         results: list[ProviderResultItem] = []
         stripped = (text or "").strip()
@@ -468,7 +462,9 @@ class AnySearchProvider:
             )
         return results, warnings
 
-    async def _call(self, tool_name: str, arguments: dict[str, Any], *, deadline_seconds: float | None) -> str:
+    async def _call(
+        self, tool_name: str, arguments: dict[str, Any], *, deadline_seconds: float | None
+    ) -> str:
         if not self.configured():
             raise ProviderUnavailableError("AnySearch disabled", provider=self.name)
         if self.health:
@@ -507,7 +503,9 @@ class AnySearchProvider:
         cached = self.cache.get(cache_key)
         if cached is not None:
             return cached
-        text = await self._call("get_sub_domains", {"domain": domain}, deadline_seconds=deadline_seconds)
+        text = await self._call(
+            "get_sub_domains", {"domain": domain}, deadline_seconds=deadline_seconds
+        )
         data: Any
         try:
             data = json.loads(text)
@@ -570,12 +568,7 @@ class AnySearchProvider:
         sub = str(best.get("name") or best.get("sub_domain") or "") or None
         if not sub:
             return None, {}
-        required = (
-            best.get("required_params")
-            or best.get("required")
-            or best.get("params")
-            or []
-        )
+        required = best.get("required_params") or best.get("required") or best.get("params") or []
         params: dict[str, str] = {}
         if isinstance(required, dict):
             params = _infer_required_param_values(
@@ -606,7 +599,6 @@ class AnySearchProvider:
         deadline_seconds: float | None = None,
         **_: Any,
     ) -> ProviderSearchResult:
-        _ = include_domains, exclude_domains
         if not self.configured():
             raise ProviderUnavailableError("AnySearch disabled", provider=self.name)
 
@@ -619,7 +611,9 @@ class AnySearchProvider:
         if chosen_domain:
             directory = None
             try:
-                directory = await self.get_sub_domains(chosen_domain, deadline_seconds=deadline_seconds)
+                directory = await self.get_sub_domains(
+                    chosen_domain, deadline_seconds=deadline_seconds
+                )
             except Exception:
                 warnings.append("anysearch_directory_failed")
 
@@ -655,7 +649,9 @@ class AnySearchProvider:
             if chosen_domain:
                 self.invalidate_directory(chosen_domain)
                 try:
-                    directory = await self.get_sub_domains(chosen_domain, deadline_seconds=deadline_seconds)
+                    directory = await self.get_sub_domains(
+                        chosen_domain, deadline_seconds=deadline_seconds
+                    )
                     sub_domain, inferred_params = self.select_sub_domain(directory, query)
                     if sub_domain:
                         arguments["sub_domain"] = sub_domain

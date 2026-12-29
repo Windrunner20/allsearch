@@ -64,7 +64,9 @@ async def test_unsupported_site_is_a_target_error_not_a_provider_failure():
     from allsearch.errors import TargetError
 
     route = respx.post("https://api.firecrawl.dev/v2/scrape").mock(
-        return_value=httpx.Response(403, json={"success": False, "error": "we do not support this site"})
+        return_value=httpx.Response(
+            403, json={"success": False, "error": "we do not support this site"}
+        )
     )
     provider, health = _provider()
     for _ in range(5):
@@ -82,7 +84,9 @@ async def test_per_url_failures_only_count_when_spread_over_distinct_hosts():
     from allsearch.errors import TargetError
 
     respx.post("https://api.firecrawl.dev/v2/scrape").mock(
-        return_value=httpx.Response(500, json={"success": False, "error": "All scraping engines failed!"})
+        return_value=httpx.Response(
+            500, json={"success": False, "error": "All scraping engines failed!"}
+        )
     )
     provider, health = _provider()
     for _ in range(4):
@@ -101,7 +105,9 @@ async def test_per_url_failures_only_count_when_spread_over_distinct_hosts():
 async def test_real_auth_failure_still_counts():
     from allsearch.errors import AuthError
 
-    respx.post("https://api.firecrawl.dev/v2/scrape").mock(return_value=httpx.Response(401, json={"error": "Unauthorized"}))
+    respx.post("https://api.firecrawl.dev/v2/scrape").mock(
+        return_value=httpx.Response(401, json={"error": "Unauthorized"})
+    )
     provider, health = _provider()
     with pytest.raises(AuthError):
         await provider.scrape("https://example.com/")
@@ -114,8 +120,16 @@ async def test_rate_limit_is_retried_but_engine_failure_is_not():
     """Regression: the final live A/B lost a docs.python.org fetch to one 429."""
     route = respx.post("https://api.firecrawl.dev/v2/scrape").mock(
         side_effect=[
-            httpx.Response(429, json={"error": "Rate limit exceeded"}, headers={"Retry-After": "0"}),
-            httpx.Response(200, json={"success": True, "data": {"markdown": "venv docs", "metadata": {"title": "venv"}}}),
+            httpx.Response(
+                429, json={"error": "Rate limit exceeded"}, headers={"Retry-After": "0"}
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "data": {"markdown": "venv docs", "metadata": {"title": "venv"}},
+                },
+            ),
         ]
     )
     provider, _ = _provider()
@@ -123,7 +137,8 @@ async def test_rate_limit_is_retried_but_engine_failure_is_not():
     assert result.content == "venv docs" and route.call_count == 2
 
     engine = respx.post("https://api.firecrawl.dev/v2/scrape").mock(
-        side_effect=None, return_value=httpx.Response(500, json={"error": "All scraping engines failed!"})
+        side_effect=None,
+        return_value=httpx.Response(500, json={"error": "All scraping engines failed!"}),
     )
     before = engine.call_count  # respx reuses the route object for the same pattern
     from allsearch.errors import TargetError

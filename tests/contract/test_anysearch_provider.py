@@ -156,7 +156,9 @@ async def test_anysearch_refuses_vertical_without_subdomain():
         "id": 1,
         "result": {"content": [{"type": "text", "text": "| domain | sub_domain |\n|---|---|\n"}]},
     }
-    respx.post("https://api.anysearch.com/mcp").mock(return_value=httpx.Response(200, json=empty_directory))
+    respx.post("https://api.anysearch.com/mcp").mock(
+        return_value=httpx.Response(200, json=empty_directory)
+    )
     transport = HttpTransport(timeout_seconds=5, max_retries=0)
     provider = AnySearchProvider(cfg, transport, cache=MemoryCache())
     result = await provider.search("nothing relevant", domain="security", max_results=8)

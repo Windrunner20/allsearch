@@ -6,8 +6,13 @@ import copy
 import hashlib
 import json
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
+
+from allsearch.errors import sanitize
+
+refreshing = ContextVar("refreshing", default=False)
 
 
 def stable_hash(payload: Any) -> str:
@@ -38,12 +43,14 @@ class _Entry:
     value: Any
     expires_at: float
     created_at: float
+    size: int
 
 
 @dataclass
 class MemoryCache:
     max_entries: int = 512
     clock: Any = field(default=time.monotonic)
+    max_bytes: int = 67108864
 
     def __post_init__(self) -> None:
         self._data: dict[str, _Entry] = {}
@@ -60,10 +67,12 @@ class MemoryCache:
             self.stats.evictions += 1
         self.stats.entries = len(self._data)
 
-    def _evict_if_needed(self) -> None:
-        while len(self._data) >= self.max_entries and self._data:
+    def _evict_if_needed(self, size: int) -> None:
+        total = sum(e.size for e in self._data.values()) + size
+        while self._data and (len(self._data) >= self.max_entries or total > self.max_bytes):
             # Evict oldest by created_at
             oldest = min(self._data.items(), key=lambda kv: kv[1].created_at)
+            total -= oldest[1].size
             del self._data[oldest[0]]
             self.stats.evictions += 1
         self.stats.entries = len(self._data)
@@ -72,6 +81,8 @@ class MemoryCache:
         return f"{namespace}:{stable_hash(payload)}"
 
     def get(self, key: str) -> Any | None:
+        if refreshing.get() and key.startswith(("native:", "anysearch")):
+            return None
         self._purge_expired()
         entry = self._data.get(key)
         if entry is None:
@@ -91,22 +102,13 @@ class MemoryCache:
             return
         self._purge_expired()
         now = self._now()
-        if key in self._data:
-            # Overwrite in place — never evict another entry just to refresh an
-            # already-present key, even at capacity.
-            self._data[key] = _Entry(
-                value=copy.deepcopy(value),
-                expires_at=now + float(ttl_seconds),
-                created_at=now,
-            )
-            self.stats.sets += 1
+        value = sanitize(value)
+        size = len(json.dumps(value, ensure_ascii=False, default=str).encode())
+        if size > self.max_bytes:
             return
-        self._evict_if_needed()
-        self._data[key] = _Entry(
-            value=copy.deepcopy(value),
-            expires_at=now + float(ttl_seconds),
-            created_at=now,
-        )
+        self._data.pop(key, None)
+        self._evict_if_needed(size)
+        self._data[key] = _Entry(copy.deepcopy(value), now + ttl_seconds, now, size)
         self.stats.sets += 1
         self.stats.entries = len(self._data)
 

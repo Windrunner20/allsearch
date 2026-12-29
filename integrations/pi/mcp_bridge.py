@@ -14,16 +14,19 @@ import base64
 import json
 import os
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from allsearch.paths import state_dir
+
 SCRIPT_PATH = Path(__file__).resolve()
 DISCOVERED_ROOT = SCRIPT_PATH.parents[2]
 ALLSEARCH_ROOT = Path(os.environ.get("ALLSEARCH_ROOT", str(DISCOVERED_ROOT))).resolve()
+
+
 def _python_command() -> Path:
     """Prefer the repo venv, but keep the interpreter that launched the bridge.
 
@@ -83,9 +86,7 @@ def _bounded_text(text: str, max_bytes: int, max_lines: int = 180) -> tuple[str,
 def _format_route(route: Any) -> list[str]:
     if not isinstance(route, dict):
         return []
-    lines = [
-        f"Strategy: {route.get('depth', 'unknown')} / mode={route.get('mode', 'auto')}"
-    ]
+    lines = [f"Strategy: {route.get('depth', 'unknown')} / mode={route.get('mode', 'auto')}"]
     stages = _valid_list(route.get("stages"))
     if stages:
         lines.append("Provider route:")
@@ -94,9 +95,7 @@ def _format_route(route: Any) -> list[str]:
                 continue
             detail = f" ({stage.get('detail')})" if stage.get("detail") else ""
             latency = (
-                f", {stage.get('latency_ms')}ms"
-                if isinstance(stage.get("latency_ms"), int)
-                else ""
+                f", {stage.get('latency_ms')}ms" if isinstance(stage.get("latency_ms"), int) else ""
             )
             lines.append(
                 f"- {stage.get('provider', '?')}/{stage.get('operation', '?')}: "
@@ -218,7 +217,8 @@ def format_health_digest(data: dict[str, Any], max_bytes: int, artifact_path: st
     for provider in providers:
         lines.append(
             f"- {provider.get('name', '?')}: configured={provider.get('configured', False)}, "
-            f"state={provider.get('state', 'unknown')}, failures={provider.get('consecutive_failures', 0)}"
+            f"state={provider.get('state', 'unknown')}, "
+            f"failures={provider.get('consecutive_failures', 0)}"
         )
     warnings = [str(x) for x in _valid_list(data.get("warnings")) if x]
     if warnings:
@@ -227,9 +227,15 @@ def format_health_digest(data: dict[str, Any], max_bytes: int, artifact_path: st
     return _bounded_text("\n".join(lines), max_bytes, max_lines=100)[0]
 
 
-def save_artifact(tool_name: str, response: dict[str, Any]) -> tuple[str, str]:
-    directory = Path(tempfile.mkdtemp(prefix="pi-allsearch-"))
-    os.chmod(directory, 0o700)
+def save_artifact(
+    tool_name: str, response: dict[str, Any], owner_pid: int | None = None
+) -> tuple[str, str]:
+    import tempfile
+
+    root = state_dir() / "pi-artifacts"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory = Path(tempfile.mkdtemp(dir=root, prefix="run-"))
+    (directory / ".owner").write_text(str(owner_pid or os.getppid()), encoding="ascii")
     path = directory / f"{tool_name}.json"
     artifact = {
         "warning": (
@@ -249,7 +255,7 @@ async def call_mcp(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         command=str(ALLSEARCH_PYTHON),
         args=["-m", "allsearch", "--transport", "stdio", "--log-level", "WARNING"],
         cwd=str(ALLSEARCH_ROOT),
-        env={"ALLSEARCH_OUTPUT_MODE": "full", **os.environ},
+        env={**os.environ, "ALLSEARCH_OUTPUT_MODE": "full"},
     )
     async with stdio_client(params) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as session:
@@ -257,9 +263,7 @@ async def call_mcp(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             result = await session.call_tool(tool_name, arguments)
             if result.isError:
                 text = "\n".join(
-                    block.text
-                    for block in result.content
-                    if getattr(block, "type", None) == "text"
+                    block.text for block in result.content if getattr(block, "type", None) == "text"
                 )
                 raise RuntimeError(text or f"MCP tool {tool_name} failed")
             structured = getattr(result, "structuredContent", None)
@@ -268,9 +272,7 @@ async def call_mcp(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             if isinstance(structured, dict):
                 return structured
             text = "\n".join(
-                block.text
-                for block in result.content
-                if getattr(block, "type", None) == "text"
+                block.text for block in result.content if getattr(block, "type", None) == "text"
             )
             parsed = json.loads(text) if text else {}
             if not isinstance(parsed, dict):
@@ -283,6 +285,7 @@ async def async_main() -> int:
     parser.add_argument("tool", choices=["search", "fetch", "health"])
     parser.add_argument("arguments_b64")
     parser.add_argument("--max-bytes", type=int, default=8 * 1024)
+    parser.add_argument("--owner-pid", type=int)
     args = parser.parse_args()
     try:
         decoded = base64.b64decode(args.arguments_b64.encode("ascii"), validate=True)
@@ -290,7 +293,7 @@ async def async_main() -> int:
         if not isinstance(arguments, dict):
             raise ValueError("arguments must decode to a JSON object")
         response = await call_mcp(args.tool, arguments)
-        artifact_path, artifact_directory = save_artifact(args.tool, response)
+        artifact_path, artifact_directory = save_artifact(args.tool, response, args.owner_pid)
         if args.tool == "search":
             digest = format_search_digest(response, args.max_bytes, artifact_path)
         elif args.tool == "fetch":

@@ -24,7 +24,9 @@ def _wire(payload: dict) -> int:
 
 def _hostile_search(rng: random.Random) -> dict:
     def text(n: int) -> str:
-        return "".join(rng.choice([CJK, "ascii ", "\"quote\" ", "\\back\\", "\n", "😀"]) for _ in range(n))
+        return "".join(
+            rng.choice([CJK, "ascii ", '"quote" ', "\\back\\", "\n", "😀"]) for _ in range(n)
+        )
 
     def url(n: int) -> str:
         return "https://例子.example.com/" + "路径/" * n + "?q=" + "x" * n
@@ -41,7 +43,12 @@ def _hostile_search(rng: random.Random) -> dict:
         for i in range(rng.randint(0, 25))
     ]
     citations = [
-        {"id": f"c{i}", "url": url(rng.randint(1, 900)), "title": text(rng.randint(0, 50)), "providers": ["xai"] * 20}
+        {
+            "id": f"c{i}",
+            "url": url(rng.randint(1, 900)),
+            "title": text(rng.randint(0, 50)),
+            "providers": ["xai"] * 20,
+        }
         for i in range(rng.randint(0, 40))
     ]
     return {
@@ -56,7 +63,12 @@ def _hostile_search(rng: random.Random) -> dict:
             for _ in range(rng.randint(0, 30))
         ],
         "warnings": [text(200) for _ in range(rng.randint(0, 50))],
-        "route": {"stages": [{"provider": text(50), "operation": "search", "outcome": "ok", "reason": text(200)}] * rng.randint(0, 60)},
+        "route": {
+            "stages": [
+                {"provider": text(50), "operation": "search", "outcome": "ok", "reason": text(200)}
+            ]
+            * rng.randint(0, 60)
+        },
         "evidence": {"unique_urls": 3, "huge": text(5000), "nested": {"a": [text(1000)] * 50}},
         "cache": {"hit": "yes", "age_seconds": "old"},
         "timing_ms": "slow",
@@ -74,11 +86,14 @@ def _hostile_search(rng: random.Random) -> dict:
                 "title": text(400),
                 "status": "comments_read",
                 "comments_total": 999,
-                "comments": [{"id": str(i), "author": "a" * 80, "text": (CJK * 300)} for i in range(50)],
+                "comments": [
+                    {"id": str(i), "author": "a" * 80, "text": (CJK * 300)} for i in range(50)
+                ],
             }
             for _ in range(rng.randint(0, 6))
         ],
-        "next_steps": [{"tool": "fetch", "url": url(800), "why": text(400), "query": text(400)}] * rng.randint(0, 9),
+        "next_steps": [{"tool": "fetch", "url": url(800), "why": text(400), "query": text(400)}]
+        * rng.randint(0, 9),
     }
 
 
@@ -95,7 +110,13 @@ def test_search_summary_never_exceeds_budget(seed: int, budget: int):
 
 def test_search_summary_flags_truncated_long_urls():
     long_url = "https://example.com/" + "a" * 3000
-    full = {"status": "ok", "query": "q", "answer": "", "results": [], "citations": [{"id": "c1", "url": long_url}]}
+    full = {
+        "status": "ok",
+        "query": "q",
+        "answer": "",
+        "results": [],
+        "citations": [{"id": "c1", "url": long_url}],
+    }
     summary = build_search_summary(full, "b" * 24, max_bytes=8192)
     assert summary["urls_truncated"] is True
     assert len(summary["citations"][0]["url"]) < len(long_url)
@@ -161,7 +182,9 @@ def test_read_result_text_paging_reassembles_utf8_exactly():
     collected = []
     offset: int | None = 0
     while offset is not None:
-        page = project_record(record, fields=["answer"], offset=offset, limit=100_000, max_bytes=1500)
+        page = project_record(
+            record, fields=["answer"], offset=offset, limit=100_000, max_bytes=1500
+        )
         assert _wire(page) <= 1500
         collected.append(page["data"]["answer"])
         offset = page["next_offset"]
@@ -185,8 +208,14 @@ def test_read_result_mixed_fields_report_per_field_cursors():
 def test_comments_field_flattens_threads_with_source_url():
     response = {
         "threads": [
-            {"url": "https://news.ycombinator.com/item?id=1", "comments": [{"id": "2", "text": "a"}, {"id": "3", "text": "b"}]},
-            {"url": "https://news.ycombinator.com/item?id=9", "comments": [{"id": "10", "text": "c"}]},
+            {
+                "url": "https://news.ycombinator.com/item?id=1",
+                "comments": [{"id": "2", "text": "a"}, {"id": "3", "text": "b"}],
+            },
+            {
+                "url": "https://news.ycombinator.com/item?id=9",
+                "comments": [{"id": "10", "text": "c"}],
+            },
         ]
     }
     record = {"result_id": "a" * 24, "kind": "search", "response": response}
@@ -197,14 +226,25 @@ def test_comments_field_flattens_threads_with_source_url():
 
 def test_size_of_matches_wire_text():
     payload = {"a": CJK, "b": [1, 2, {"c": "😀"}]}
-    assert size_of(payload) == len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
+    assert size_of(payload) == len(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    )
 
 
 def test_search_comments_page_puts_matching_comments_first():
     response = {
         "threads": [
-            {"url": "https://news.ycombinator.com/item?id=1", "comments": [{"id": str(i), "text": "x"} for i in range(30)]},
-            {"url": "https://news.ycombinator.com/item?id=2", "comments": [{"id": "hit2", "text": "y", "relevance": 2.0}, {"id": "hit5", "text": "z", "relevance": 5.0}]},
+            {
+                "url": "https://news.ycombinator.com/item?id=1",
+                "comments": [{"id": str(i), "text": "x"} for i in range(30)],
+            },
+            {
+                "url": "https://news.ycombinator.com/item?id=2",
+                "comments": [
+                    {"id": "hit2", "text": "y", "relevance": 2.0},
+                    {"id": "hit5", "text": "z", "relevance": 5.0},
+                ],
+            },
         ]
     }
     record = {"result_id": "a" * 24, "kind": "search", "response": response}

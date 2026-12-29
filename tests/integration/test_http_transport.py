@@ -98,7 +98,9 @@ def http_server(mock_provider: _MockServer, tmp_path: Path) -> Iterator[str]:
             except httpx.HTTPError:
                 time.sleep(0.1)
         else:
-            raise AssertionError(proc.stderr.read().decode() if proc.stderr else "server did not start")
+            raise AssertionError(
+                proc.stderr.read().decode() if proc.stderr else "server did not start"
+            )
         yield base
     finally:
         proc.terminate()
@@ -113,9 +115,13 @@ def _payload(result: Any) -> dict[str, Any]:
     return result.structuredContent
 
 
-async def _session_call(base: str, token: str, calls: list[tuple[str, dict[str, Any]]]) -> list[Any]:
+async def _session_call(
+    base: str, token: str, calls: list[tuple[str, dict[str, Any]]]
+) -> list[Any]:
     out = []
-    async with streamablehttp_client(base + "/mcp", headers={"Authorization": f"Bearer {token}"}) as (read, write, _):
+    async with streamablehttp_client(
+        base + "/mcp", headers={"Authorization": f"Bearer {token}"}
+    ) as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
             for name, args in calls:
@@ -136,11 +142,15 @@ def test_unauthenticated_requests_are_rejected(http_server: str):
 
 @pytest.mark.asyncio
 async def test_result_ids_do_not_cross_principals(http_server: str):
-    [search] = await _session_call(http_server, ALICE, [("search", {"query": "隔离测试", "depth": "fast"})])
+    [search] = await _session_call(
+        http_server, ALICE, [("search", {"query": "隔离测试", "depth": "fast"})]
+    )
     summary = _payload(search)
     assert summary["status"] == "ok"
     rid = summary["result_id"]
-    [own] = await _session_call(http_server, ALICE, [("read_result", {"result_id": rid, "fields": ["citations"]})])
+    [own] = await _session_call(
+        http_server, ALICE, [("read_result", {"result_id": rid, "fields": ["citations"]})]
+    )
     assert own.isError is False
     assert _payload(own)["data"]["citations_total"] == 3
     [other] = await _session_call(http_server, BOB, [("read_result", {"result_id": rid})])
@@ -149,10 +159,10 @@ async def test_result_ids_do_not_cross_principals(http_server: str):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_clients_and_parity_with_stdio(http_server: str, mock_provider: _MockServer, tmp_path: Path):
-    calls = [
-        ("search", {"query": f"并发 {i}", "depth": "fast"}) for i in range(3)
-    ]
+async def test_concurrent_clients_and_parity_with_stdio(
+    http_server: str, mock_provider: _MockServer, tmp_path: Path
+):
+    calls = [("search", {"query": f"并发 {i}", "depth": "fast"}) for i in range(3)]
     results = await asyncio.gather(
         _session_call(http_server, ALICE, calls),
         _session_call(http_server, BOB, calls),
@@ -172,7 +182,9 @@ async def test_concurrent_clients_and_parity_with_stdio(http_server: str, mock_p
             await session.initialize()
             stdio_tools = await session.list_tools()
             stdio_payload = _payload(await session.call_tool(*calls[0]))
-    async with streamablehttp_client(http_server + "/mcp", headers={"Authorization": f"Bearer {ALICE}"}) as (r, w, _):
+    async with streamablehttp_client(
+        http_server + "/mcp", headers={"Authorization": f"Bearer {ALICE}"}
+    ) as (r, w, _):
         async with ClientSession(r, w) as session:
             await session.initialize()
             http_tools = await session.list_tools()
@@ -191,7 +203,17 @@ def test_anonymous_public_bind_is_refused(tmp_path: Path, mock_provider: _MockSe
     env = _env(mock_provider.server_address[1], tmp_path / "r", None)
     env["ALLSEARCH_HTTP_ALLOW_ANONYMOUS"] = "true"
     completed = subprocess.run(
-        [sys.executable, "-m", "allsearch", "--transport", "streamable-http", "--host", "0.0.0.0", "--port", str(_free_port())],
+        [
+            sys.executable,
+            "-m",
+            "allsearch",
+            "--transport",
+            "streamable-http",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            str(_free_port()),
+        ],
         cwd=str(tmp_path),
         env=env,
         capture_output=True,

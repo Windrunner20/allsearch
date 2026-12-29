@@ -11,7 +11,7 @@ from allsearch.models import (
     ProviderSearchResult,
     ResultItem,
 )
-from allsearch.security import canonicalize_url, hostname_of, matches_domain_filter
+from allsearch.security import hostname_of, matches_domain_filter, resource_url
 
 
 def dedupe_key(url: str) -> str:
@@ -26,23 +26,15 @@ def dedupe_key(url: str) -> str:
     ref = thread_ref(url)
     if ref is not None:
         return f"thread:{ref[0]}:{ref[1]}"
-    canonical = canonicalize_url(url)
+    canonical = resource_url(url)
     return re.sub(r"^(https?://)www\.", r"\1", canonical)
 
 
 def _public_url(url: str) -> str:
-    """Emit the dedupe key when it is a real HTTP URL.
-
-    Tracking parameters and fragments are removed for the citation the model
-    sees, and forum mirrors map to the official thread URL. Malformed URLs stay
-    untouched so distinct failures do not collapse.
-    """
-    from allsearch.native import canonical_thread_url
-
-    canonical = canonicalize_url(canonical_thread_url(url))
-    if canonical.startswith(("http://", "https://")):
-        return canonical
-    return url
+    """Use the original link for navigation. Grouping is deliberately separate."""
+    # Keep fragments and material parameters intact.
+    link, sep, fragment = url.partition("#")
+    return resource_url(link) + sep + fragment
 
 
 def _quality_score(item: ProviderResultItem | ResultItem) -> tuple[int, int, int]:
@@ -106,7 +98,11 @@ def merge_provider_results(
     for pr in ordered:
         seq: list[str] = []
         for item in pr.results:
-            key = dedupe_key(item.url) if item.url else f"no-url:{pr.provider}:{item.title}:{item.snippet[:40]}"
+            key = (
+                dedupe_key(item.url)
+                if item.url
+                else f"no-url:{pr.provider}:{item.title}:{item.snippet[:40]}"
+            )
             if not key:
                 continue
             seq.append(key)
@@ -169,20 +165,20 @@ def merge_provider_results(
     # Citations: align to results, then leftover unique URLs from providers
     citations: list[CitationItem] = []
     cited_urls: set[str] = set()
-    for item in results:
-        if not item.url:
+    for row in results:
+        if not row.url:
             continue
-        canon = dedupe_key(item.url)
+        canon = dedupe_key(row.url)
         if canon in cited_urls:
             continue
         cited_urls.add(canon)
         citations.append(
             CitationItem(
                 id=f"c{len(citations) + 1}",
-                title=item.title,
-                url=_public_url(item.url),
-                result_id=item.id,
-                providers=list(item.matched_providers),
+                title=row.title,
+                url=_public_url(row.url),
+                result_id=row.id,
+                providers=list(row.matched_providers),
             )
         )
 
@@ -222,10 +218,12 @@ def merge_provider_results(
     return results, citations, evidence
 
 
-def attach_fetched_content(results: list[ResultItem], url: str, content: str, title: str = "") -> None:
-    canon = canonicalize_url(url)
+def attach_fetched_content(
+    results: list[ResultItem], url: str, content: str, title: str = ""
+) -> None:
+    canon = resource_url(url)
     for item in results:
-        if canonicalize_url(item.url) == canon:
+        if resource_url(item.url) == canon:
             item.content = content
             if title and not item.title:
                 item.title = title
